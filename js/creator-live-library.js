@@ -84,11 +84,25 @@
     var button = event.target.closest('[data-copy-stream]');
     if (!button) return;
     var url = button.getAttribute('data-copy-stream') || '';
-    if (!url || !navigator.clipboard) return;
-    navigator.clipboard.writeText(url).then(function () {
+    if (!url) return;
+    function copied() {
       button.textContent = 'Copied';
       window.setTimeout(function () { button.textContent = 'Copy link'; }, 1800);
-    });
+    }
+    function fallback() {
+      var input = button.parentNode && button.parentNode.querySelector('input');
+      if (input) { input.focus(); input.select(); }
+      try {
+        if (document.execCommand && document.execCommand('copy')) { copied(); return; }
+      } catch (e) { /* continue to the explicit manual-copy state */ }
+      button.textContent = 'Link selected';
+      window.setTimeout(function () { button.textContent = 'Copy link'; }, 2200);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(copied, fallback);
+      } else fallback();
+    } catch (e) { fallback(); }
   });
   new MutationObserver(boot).observe(document.documentElement, { childList: true, subtree: true });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

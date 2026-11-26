@@ -499,8 +499,10 @@
 
   /* boost */
   function renderPlats() {
+    var plats = el('#slw-plats');
+    if (!plats) return; /* loaded site-wide: no arena markup outside the watch page */
     var locked = S.aLeft <= 0;
-    el('#slw-plats').innerHTML = PLATS.map(function (p, i) {
+    plats.innerHTML = PLATS.map(function (p, i) {
       var done = S.aShared.indexOf(i) >= 0;
       return '<button class="slw-plat' + (done ? ' done' : '') + '" data-plat="' + i + '"' + (locked && !done ? ' style="opacity:.45;cursor:default"' : '') + '>' +
         '<span class="mk" style="color:' + p[2] + '">' + p[1] + '</span><span class="nm">' + p[0] + '</span>' +
@@ -515,6 +517,7 @@
     });
   }
   function renderBoost() {
+    if (!el('#slw-actn')) return; /* same guard as renderPlats */
     var locked = S.aLeft <= 0;
     var myLb = S.aShared.length * ARENA.perShare + (S.aShared.length === 9 ? ARENA.allNine : 0);
     el('#slw-actn').textContent = S.aShared.length + ' / 9';
@@ -1362,20 +1365,44 @@
     el('#slw-viewers').textContent = '—';
     return true;
   }
+  var scheduledLoadPromise = null, scheduledRetryAt = 0, scheduledFailures = 0, liveReadBlockedUntil = 0;
+  function retryDelay(response, failures) {
+    var header = response && response.headers && response.headers.get('Retry-After');
+    var seconds = header ? Number(header) : NaN;
+    if (header && !isFinite(seconds)) { var date = Date.parse(header); if (isFinite(date)) seconds = Math.max(1, (date - Date.now()) / 1000); }
+    var fallback = response && response.status === 429 ? 60000 : Math.pow(2, Math.min(5, failures)) * 5000;
+    return Math.min(response && response.status === 429 ? 600000 : 120000, Math.max(5000, isFinite(seconds) ? seconds * 1000 : fallback));
+  }
+  function noteLiveReadLimit(response, failures) {
+    if (!response || response.status !== 429) return;
+    liveReadBlockedUntil = Math.max(liveReadBlockedUntil, Date.now() + retryDelay(response, failures) + 150);
+    setSourceNote('live feed · reconnecting');
+  }
   function loadScheduledLive() {
     if (!HANDLE) return Promise.resolve(null);
+    if (scheduledLoadPromise) return scheduledLoadPromise;
+    if (Date.now() < scheduledRetryAt || Date.now() < liveReadBlockedUntil) return Promise.resolve(scheduledLive);
     var endpoint = '/wp-json/sml-scheduled-live/v1/creator/' + encodeURIComponent(HANDLE)
       + (STREAM_ID ? '/' + encodeURIComponent(STREAM_ID) : '');
-    return fetch(endpoint, { credentials: 'same-origin', cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    scheduledLoadPromise = fetch(endpoint, { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) {
+          if (r.status === 404) { scheduledLive = null; scheduledFailures = 0; scheduledRetryAt = 0; }
+          else { scheduledFailures += 1; scheduledRetryAt = Date.now() + retryDelay(r, scheduledFailures); noteLiveReadLimit(r, scheduledFailures); }
+          return null;
+        }
+        scheduledFailures = 0; scheduledRetryAt = 0;
+        return r.json();
+      })
       .then(function (data) {
-        scheduledLive = data && data.id ? data : null;
+        if (data && data.id && (!STREAM_ID || String(data.id) === STREAM_ID)) scheduledLive = data;
         if (scheduledLive) paintScheduledAbout(scheduledLive);
         /* A public scheduled room is intentionally open before video starts. */
         paintComposer();
         return scheduledLive;
       })
-      .catch(function () { return scheduledLive; });
+      .catch(function () { scheduledFailures += 1; scheduledRetryAt = Date.now() + retryDelay(null, scheduledFailures); return scheduledLive; })
+      .then(function (value) { scheduledLoadPromise = null; return value; });
   }
   function setSourceNote(n) { window.__slwSrcNote = n; var mh = root.querySelector('.slw-menu .mh span'); if (mh) mh.textContent = n; }
   function setPlaybackAvailable(available) {
@@ -1663,7 +1690,10 @@
   var _origTeardown = teardown;
   teardown = function () { unmountMulti(); _origTeardown(); };
 
+  var feedPollPromise = null, feedRetryAt = 0, feedFailures = 0;
   function pollFeeds() {
+    if (feedPollPromise) return feedPollPromise;
+    if (Date.now() < feedRetryAt || Date.now() < liveReadBlockedUntil) return Promise.resolve(null);
     /* A permanent stream URL must never jump to a different, newer broadcast
        by the same creator. Once its recorder attaches a real replay asset,
        this page plays that asset; otherwise it remains the scheduled/off-air
@@ -1672,10 +1702,24 @@
       mountRecording(scheduledLive);
       return;
     }
-    fetch('/wp-json/sml-live/v1/feeds/' + HANDLE, { credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
+    feedPollPromise = fetch('/wp-json/sml-live/v1/feeds/' + HANDLE, { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) {
+          feedFailures += 1;
+          feedRetryAt = Date.now() + retryDelay(r, feedFailures);
+          noteLiveReadLimit(r, feedFailures);
+          /* Edge throttles and bot challenges are transient transport errors,
+             not evidence that the room went offline. Keep the current player
+             and scheduled placeholder intact until a successful poll. */
+          return null;
+        }
+        feedFailures = 0; feedRetryAt = 0;
+        return r.json();
+      })
       .then(function (d) {
-        var live = (d && d.live && (!STREAM_ID || (scheduledLive && scheduledLive.status === 'scheduled'))) ? (d.slots || []).filter(function (s2) { return s2.live && s2.playback; }) : [];
+        if (!d) return;
+        var exactStream = !STREAM_ID || (scheduledLive && String(scheduledLive.id) === STREAM_ID && /^(scheduled|live)$/.test(String(scheduledLive.status || '')));
+        var live = (d.live && exactStream) ? (d.slots || []).filter(function (s2) { return s2.live && s2.playback; }) : [];
         var extra = extraScreens();
         /* multi-screen: 2+ live slots, or a primary + creator-pinned screens */
         if (live.length >= 2 || (live.length >= 1 && extra.length)) {
@@ -1691,10 +1735,9 @@
         offline('');
       })
       .catch(function () {
-        if (P.mode !== 'none') teardown();
-        if (showScheduledPlaceholder(scheduledLive)) return;
-        offline('Live status is temporarily unavailable.');
-      });
+        feedFailures += 1; feedRetryAt = Date.now() + retryDelay(null, feedFailures);
+        /* A failed poll must not tear down a working stream. */
+      }).then(function (value) { feedPollPromise = null; return value; });
   }
   if (window.SML_LW_FORCE_SIM) {
     setPlaybackAvailable(true);
@@ -3277,7 +3320,7 @@
      CPU players for every 2-player game (+ CPU partners in Spades), a visual lobby with seats, chat alerts
      when a table in THIS stream needs players, 20 s stream-first → site-wide matchmaking, and the Connect Four,
      Checkers and Spades boards (the server owns legality; these paint state and name moves). */
-  var GP = { waitStart: 0, waitTick: 0, lastWide: 0, wideBusy: false, alerted: {}, ckSel: -1, lastT: null };
+  var GP = { waitStart: 0, waitTick: 0, lastWide: 0, wideBusy: false, moveBusy: false, alerted: {}, ckSel: -1, spSel: '', lastT: null };
   function gpCtx() { return CHAT_ROOM; }
   function gpPlayers(t) { var p = t.players || {}; var out = []; var n = Math.max(2, t.seatCount || 2); for (var i = 1; i <= n; i++) out.push({ seat: i, p: p[i] || p[String(i)] || null }); return out; }
   function gpIsCpu(p) { return !!(p && (p.cpu || (Number(p.id) > 999999900 && Number(p.id) <= 999999908))); }
@@ -3364,7 +3407,19 @@
     if (done) { var won = gpMeWon(t), draw = Number(t.winner) === 0; stat.textContent = draw ? 'Draw — honours even.' : (won ? 'You win the match! 🏁' : (t.spectating ? 'Match over.' : 'They take it.')); stat.className = 'slw-ttt-status' + (won ? ' win' : draw ? '' : ' lose'); if (won) sendArena('🏁', 'won a ' + (t.label || t.game) + ' match in the arena', 'm' + G.tableId + '-end'); }
     else { stat.textContent = t.spectating ? 'Spectating — ' + (t.label || t.game) : (t.yourTurn ? yourMoveText : waitText); stat.className = 'slw-ttt-status'; }
   }
-  function gpMove(body) { vFormG('/sml-games/v1/tables/' + G.tableId + '/move', body).then(function (res) { if (res.ok) pollTable(); else gErr((res.j && res.j.message) || 'Move refused.'); }); }
+  function gpMove(body) {
+    if (!G.tableId || GP.moveBusy) return Promise.resolve(false);
+    GP.moveBusy = true;
+    body = body || {};
+    if (body.version == null && G.version >= 0) body.version = G.version;
+    return vFormG('/sml-games/v1/tables/' + G.tableId + '/move', body).then(function (res) {
+      if (res.ok) { GP.spSel = ''; pollTable(); return true; }
+      gErr((res.j && res.j.message) || 'Move refused.');
+      if (res.status === 409) pollTable();
+      return false;
+    }).catch(function () { gErr('Could not send that move. Check the table and try again.'); return false; })
+      .then(function (ok) { GP.moveBusy = false; return ok; });
+  }
   /* Tic-Tac-Toe repainted: seat 1 = ✕, seat 2 = ◯; board 0 = empty; finished = status */
   paintServerTTT = function (t) {
     gpChrome(t, 'Tic-Tac-Toe', t.yourSeat === 2 ? '◯' : '✕', t.yourSeat === 2 ? '✕' : '◯');
@@ -3398,6 +3453,11 @@
   }
   var SUIT = { S: ['♠', '#e6edf3'], H: ['♥', '#ff5b6e'], D: ['♦', '#ff8f45'], C: ['♣', '#8fd0ff'] };
   function gpCard(c, extra) { var r = c.slice(0, -1), su = c.slice(-1); var sy = SUIT[su] || ['?', '#fff']; return '<span class="slw-card' + (extra || '') + '" data-card="' + esc(c) + '" style="color:' + sy[1] + '"><b>' + (r === 'T' ? '10' : esc(r)) + '</b><i>' + sy[0] + '</i></span>'; }
+  function gpSpHandCard(c, legal, selected, enabled) {
+    var r = c.slice(0, -1), su = c.slice(-1), sy = SUIT[su] || ['?', '#fff'];
+    var cls = 'slw-card' + (legal ? ' ok' : (enabled ? ' dim' : '')) + (selected ? ' selected' : '');
+    return '<button type="button" class="' + cls + '" data-sp-card="' + esc(c) + '" aria-label="' + esc((r === 'T' ? '10' : r) + ' of ' + ({S:'spades',H:'hearts',D:'diamonds',C:'clubs'}[su] || 'unknown')) + '" aria-pressed="' + (selected ? 'true' : 'false') + '"' + (legal ? '' : ' disabled') + ' style="color:' + sy[1] + '"><b>' + (r === 'T' ? '10' : esc(r)) + '</b><i>' + sy[0] + '</i></button>';
+  }
   function gpSpLegal(st, hand) {
     var lead = st.leadSuit || ''; if (lead) { var f = hand.filter(function (c) { return c.slice(-1) === lead; }); return f.length ? f : hand; }
     if (!st.broken) { var ns = hand.filter(function (c) { return c.slice(-1) !== 'S'; }); return ns.length ? ns : hand; }
@@ -3411,12 +3471,16 @@
     var bids = st.bids || {}, won = st.won || {}, counts = st.counts || {}, trick = st.trick || {};
     var seatBox = function (n, pos) { return '<div class="slw-spseat ' + pos + (Number(t.turn) === n && !done ? ' turn' : '') + '"><b>' + esc(seatName(n)) + '</b><small>' + (n % 2 === 1 ? 'A' : 'B') + ' · bid ' + (bids[n] != null ? bids[n] : '–') + ' · won ' + (won[n] || 0) + ' · ' + (counts[n] != null ? counts[n] : '?') + ' cards</small>' + (trick[n] ? gpCard(String(trick[n]), ' played') : '<span class="slw-card slot"></span>') + '</div>'; };
     var hand = (st.hand_cards || []).map(String); var legal = t.yourTurn && st.phase === 'playing' ? gpSpLegal(st, hand) : [];
+    if (!t.yourTurn || st.phase !== 'playing' || hand.indexOf(GP.spSel) < 0 || legal.indexOf(GP.spSel) < 0) GP.spSel = '';
+    var selectedCard = GP.spSel;
     var bidUi = (st.phase === 'bidding' && t.yourTurn && !done) ? '<div class="slw-spbid"><span>Your bid:</span>' + [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(function (b) { return '<button data-bid="' + b + '">' + (b === 0 ? 'Nil' : b) + '</button>'; }).join('') + '</div>' : '';
     host.innerHTML = '<div class="slw-sp"><div class="slw-spscore"><span>Team A <b>' + (st.scores && st.scores.A || 0) + '</b> · bags ' + (st.bags && st.bags.A || 0) + '</span><span>Hand ' + (st.hand || 1) + ' · ' + esc(st.phase || '') + '</span><span>Team B <b>' + (st.scores && st.scores.B || 0) + '</b> · bags ' + (st.bags && st.bags.B || 0) + '</span></div>' +
       '<div class="slw-sptable">' + seatBox(rel(2), 'top') + '<div class="slw-sprow">' + seatBox(rel(1), 'left') + '<div class="slw-spmid">' + (st.leadSuit ? 'Lead: ' + (SUIT[st.leadSuit] || ['?'])[0] : (st.phase === 'playing' ? 'Lead the trick' : '')) + '</div>' + seatBox(rel(3), 'right') + '</div>' + seatBox(rel(0), 'bottom') + '</div>' +
-      bidUi + '<div class="slw-sphand">' + hand.map(function (c) { return gpCard(c, legal.indexOf(c) > -1 ? ' ok' : (t.yourTurn && st.phase === 'playing' ? ' dim' : '')); }).join('') + '</div></div>';
+      bidUi + '<div class="slw-sphand">' + hand.map(function (c) { return gpSpHandCard(c, legal.indexOf(c) > -1, c === selectedCard, t.yourTurn && st.phase === 'playing'); }).join('') + '</div>' +
+      (legal.length ? '<div class="slw-sp-confirm"><span>' + (selectedCard ? 'Selected ' + esc(selectedCard) + ' · confirm your play' : 'Tap a legal card, then confirm your play') + '</span><button type="button" class="slw-sp-play" data-sp-confirm' + (selectedCard && !GP.moveBusy ? '' : ' disabled') + '>' + (GP.moveBusy ? 'Sending…' : 'Play selected card') + '</button></div>' : '') + '</div>';
     Array.prototype.forEach.call(host.querySelectorAll('[data-bid]'), function (b) { b.onclick = function () { gpMove({ 'move[action]': 'bid', 'move[bid]': b.getAttribute('data-bid') }); }; });
-    Array.prototype.forEach.call(host.querySelectorAll('.slw-sphand .slw-card.ok'), function (c) { c.onclick = function () { gpMove({ 'move[action]': 'play', 'move[card]': c.getAttribute('data-card') }); }; });
+    Array.prototype.forEach.call(host.querySelectorAll('[data-sp-card]'), function (c) { c.onclick = function () { if (GP.moveBusy) return; GP.spSel = c.getAttribute('data-sp-card') || ''; paintServerSP(t); }; });
+    var playCard = host.querySelector('[data-sp-confirm]'); if (playCard) playCard.onclick = function () { if (!GP.spSel || legal.indexOf(GP.spSel) < 0 || GP.moveBusy) return; var pending = gpMove({ 'move[action]': 'play', 'move[card]': GP.spSel }); paintServerSP(t); pending.then(function () { if (GP.lastT) paintServerSP(GP.lastT); }); };
     var myTeam = me % 2 === 1 ? 'A' : 'B', winTeam = Number(t.winner) === 1 ? 'A' : (Number(t.winner) === 2 ? 'B' : '');
     if (done) { var stat = el('#slw-tstat'); stat.textContent = winTeam ? (winTeam === myTeam ? 'Your team wins the game! 🏁' : 'Team ' + winTeam + ' takes it.') : 'Game over — a tie.'; stat.className = 'slw-ttt-status' + (winTeam === myTeam ? ' win' : ' lose'); if (winTeam === myTeam) sendArena('🏁', 'won a Spades game in the arena', 'm' + G.tableId + '-end'); }
     else gpStatus(t, st.phase === 'bidding' ? 'Your bid — how many tricks will you take?' : 'Your play — tap a highlighted card', st.phase === 'bidding' ? 'Waiting for bids…' : 'Waiting on ' + esc(seatName(Number(t.turn))) + '…');
@@ -3439,7 +3503,7 @@
   var gpAdoptOrig = adoptTable;
   adoptTable = function (t) {
     if ((t.status || 'waiting') === 'waiting') { if (!GP.lastT || GP.lastT.id !== t.id) GP.waitStart = Date.now(); }
-    GP.ckSel = -1;
+    GP.ckSel = -1; GP.spSel = '';
     gpAdoptOrig(t);
     if ((t.status || 'waiting') === 'waiting' && t.id) gpAlert(t, t.yourSeat === 1 ? 'open' : 'join');
   };

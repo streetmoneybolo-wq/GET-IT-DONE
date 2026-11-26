@@ -1252,3 +1252,5 @@ html.sml-mobile .slw-premiere-cd .cd{font-size:22px}
   #sml-vw-root .slw-vx-end .slw-vx-et .sub,#sml-vw-root .slw-vx-end .slw-vx-et small,#sml-vw-root .slw-vx-end .slw-vx-et em{display:none}
   #sml-vw-root .slw-vx-end .slw-vx-et b{font-size:10.5px;line-height:1.2;text-align:center}
 }
+/* Spades: make card selection explicit before a trick is committed. */
+.slw-sphand button.slw-card{padding:0}.slw-sphand button.slw-card:disabled{cursor:not-allowed}.slw-sphand button.slw-card.selected{transform:translateY(-11px);box-shadow:0 0 0 3px #ffc857,0 0 18px rgba(255,200,87,.42)}.slw-sphand button.slw-card:focus-visible{outline:3px solid #8fc8ff;outline-offset:3px}.slw-sp-confirm{display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 0 8px;color:#9eb1c2;font:600 10px/1.4 'IBM Plex Mono',monospace}.slw-sp-play{min-height:38px;padding:0 15px;border:1px solid #00ff88;border-radius:9px;background:#063321;color:#a2ffd0;font:800 11px/1 Archivo,sans-serif;cursor:pointer}.slw-sp-play:hover:not(:disabled){background:#07502f;box-shadow:0 0 14px rgba(0,255,136,.22)}.slw-sp-play:disabled{opacity:.45;cursor:not-allowed}
