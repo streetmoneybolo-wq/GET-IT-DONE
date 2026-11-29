@@ -60,12 +60,13 @@
  * 2026-11-26: advance pin af762a51 -> 9977fd53 (live-watch 429 recovery, explicit Spades card play, and creator share-link fallback).
  * 2026-11-29: advance pin 9977fd53 -> e06ceaf9 (restore scheduled watch title and thumbnail hydration).
  * 2026-11-29: advance pin e06ceaf9 -> 39ede232 (keep scheduled thumbnails visible and remove overlapping status copy).
+ * 2026-11-29: advance pin 39ede232 -> 86910fa8 (auto-fit watch titles across the full video width).
  */
 
 defined( 'ABSPATH' ) || exit;
 
 if ( ! defined( 'SML_CDN_ASSET_REVISION' ) ) {
-	define( 'SML_CDN_ASSET_REVISION', '39ede23227064e283a0c2d99944e6a9cff0c901f' );
+	define( 'SML_CDN_ASSET_REVISION', '86910fa89a34d5c1a5a96903056f7ec7a7815a56' );
 }
 
 add_filter( 'pre_transient_sml_cdn_ref', function () {
