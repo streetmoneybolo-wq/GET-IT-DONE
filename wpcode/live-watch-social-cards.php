@@ -65,6 +65,25 @@ if ( ! function_exists( 'sml_lsc_room_handle' ) ) {
 		return array( 'grandmasterobi' => 7359 );
 	}
 
+	function sml_lsc_local_image_file( $url, $attachment_id ) {
+		$file = $attachment_id ? (string) get_attached_file( $attachment_id ) : '';
+		if ( '' !== $file && is_file( $file ) ) {
+			return $file;
+		}
+
+		$uploads  = wp_get_upload_dir();
+		$base_url = rtrim( (string) ( $uploads['baseurl'] ?? '' ), '/' );
+		$base_dir = trailingslashit( wp_normalize_path( (string) ( $uploads['basedir'] ?? '' ) ) );
+		$clean_url = (string) strtok( $url, '?' );
+		if ( '' === $base_url || '' === $base_dir || 0 !== strpos( $clean_url, $base_url . '/' ) ) {
+			return '';
+		}
+
+		$relative  = rawurldecode( substr( $clean_url, strlen( $base_url ) + 1 ) );
+		$candidate = wp_normalize_path( $base_dir . ltrim( $relative, '/' ) );
+		return 0 === strpos( $candidate, $base_dir ) && is_file( $candidate ) ? $candidate : '';
+	}
+
 	function sml_lsc_image() {
 		$row = sml_lsc_record();
 		$url = esc_url_raw( (string) ( $row['thumbnail_url'] ?? '' ) );
@@ -85,10 +104,19 @@ if ( ! function_exists( 'sml_lsc_room_handle' ) ) {
 			}
 		}
 
-		$meta   = $attachment_id ? wp_get_attachment_metadata( $attachment_id ) : array();
-		$mime   = $attachment_id ? get_post_mime_type( $attachment_id ) : '';
-		$width  = absint( $meta['width'] ?? 0 );
-		$height = absint( $meta['height'] ?? 0 );
+		$meta       = $attachment_id ? wp_get_attachment_metadata( $attachment_id ) : array();
+		$mime       = $attachment_id ? get_post_mime_type( $attachment_id ) : '';
+		$width      = absint( $meta['width'] ?? 0 );
+		$height     = absint( $meta['height'] ?? 0 );
+		$local_file = sml_lsc_local_image_file( $url, $attachment_id );
+		if ( ( ! $width || ! $height ) && '' !== $local_file ) {
+			$size = wp_getimagesize( $local_file );
+			if ( is_array( $size ) ) {
+				$width  = absint( $size[0] ?? 0 );
+				$height = absint( $size[1] ?? 0 );
+				$mime   = $mime ?: sanitize_mime_type( (string) ( $size['mime'] ?? '' ) );
+			}
+		}
 		if ( ! $mime ) {
 			$path = (string) wp_parse_url( $url, PHP_URL_PATH );
 			$ext  = strtolower( pathinfo( $path, PATHINFO_EXTENSION ) );
@@ -152,8 +180,10 @@ if ( ! function_exists( 'sml_lsc_room_handle' ) ) {
 			sml_lsc_meta_tag( 'property', 'og:image', $image['url'] );
 			sml_lsc_meta_tag( 'property', 'og:image:secure_url', $image['url'] );
 			sml_lsc_meta_tag( 'property', 'og:image:type', $image['mime'] );
-			sml_lsc_meta_tag( 'property', 'og:image:width', $image['width'] );
-			sml_lsc_meta_tag( 'property', 'og:image:height', $image['height'] );
+			if ( ! empty( $image['width'] ) && ! empty( $image['height'] ) ) {
+				sml_lsc_meta_tag( 'property', 'og:image:width', $image['width'] );
+				sml_lsc_meta_tag( 'property', 'og:image:height', $image['height'] );
+			}
 			sml_lsc_meta_tag( 'property', 'og:image:alt', $image['alt'] );
 		}
 	}
@@ -201,6 +231,42 @@ if ( ! function_exists( 'sml_lsc_room_handle' ) ) {
 			$html  = preg_replace( '#<link\s+rel=["\']canonical["\'][^>]*>#i', $tag, $html, 1, $count );
 			if ( ! $count ) {
 				$html = preg_replace( '#</head>#i', $tag . "\n</head>", $html, 1 );
+			}
+
+			/* Some host integrations append generic social tags after Rank Math.
+			 * Keep the first room-specific tag and remove only later duplicates. */
+			if ( preg_match( '#<head\b[^>]*>(.*?)</head>#is', $html, $head_match, PREG_OFFSET_CAPTURE ) ) {
+				$head       = $head_match[1][0];
+				$head_start = $head_match[1][1];
+				$seen       = array();
+				$unique     = array_fill_keys(
+					array(
+						'description', 'og:type', 'og:site_name', 'og:title', 'og:description', 'og:url',
+						'og:image', 'og:image:secure_url', 'og:image:type', 'og:image:width', 'og:image:height',
+						'og:image:alt', 'twitter:card', 'twitter:title', 'twitter:description', 'twitter:image',
+						'twitter:image:alt',
+					),
+					true
+				);
+				$head = preg_replace_callback(
+					'/<meta\b[^>]*>/i',
+					static function ( $matches ) use ( &$seen, $unique ) {
+						if ( ! preg_match( '/\b(?:name|property)\s*=\s*(["\'])(.*?)\1/i', $matches[0], $attribute ) ) {
+							return $matches[0];
+						}
+						$key = strtolower( html_entity_decode( $attribute[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+						if ( ! isset( $unique[ $key ] ) ) {
+							return $matches[0];
+						}
+						if ( isset( $seen[ $key ] ) ) {
+							return '';
+						}
+						$seen[ $key ] = true;
+						return $matches[0];
+					},
+					$head
+				);
+				$html = substr_replace( $html, $head, $head_start, strlen( $head_match[1][0] ) );
 			}
 			return $html;
 		} );
