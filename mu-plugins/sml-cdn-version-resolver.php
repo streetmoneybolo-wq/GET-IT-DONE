@@ -59,12 +59,13 @@
  * 2026-11-15: advance pin 5861c5a0 -> af762a51 (remove the market-session status bar above the home feed).
  * 2026-11-26: advance pin af762a51 -> 9977fd53 (live-watch 429 recovery, explicit Spades card play, and creator share-link fallback).
  * 2026-11-29: advance pin 9977fd53 -> e06ceaf9 (restore scheduled watch title and thumbnail hydration).
+ * 2026-11-29: advance pin e06ceaf9 -> 39ede232 (keep scheduled thumbnails visible and remove overlapping status copy).
  */
 
 defined( 'ABSPATH' ) || exit;
 
 if ( ! defined( 'SML_CDN_ASSET_REVISION' ) ) {
-	define( 'SML_CDN_ASSET_REVISION', 'e06ceaf907fe18f9d00d7b90b681a12ab84669b8' );
+	define( 'SML_CDN_ASSET_REVISION', '39ede23227064e283a0c2d99944e6a9cff0c901f' );
 }
 
 add_filter( 'pre_transient_sml_cdn_ref', function () {
