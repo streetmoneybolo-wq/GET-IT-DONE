@@ -847,6 +847,22 @@ body.sml-article-template-page :is(.sml-news-article,.sml-alert-report) p,
 body.sml-article-template-page :is(.sml-news-article,.sml-alert-report) li { color: var(--sml-text); }
 body.sml-article-template-page :is(.sml-news-article,.sml-alert-report) strong { color: #fff; }
 body.sml-article-template-page :is(.sml-news-article,.sml-alert-report) em { color: #C7D3DD; }
+/* WordPress's striped-table style uses a light alternate-row fill. Alert
+   reports use a dark palette, so explicitly own both the row fill and cell
+   colors to prevent pale text from landing on white. */
+body.sml-article-template-page .wp-block-table.is-style-stripes tbody tr,
+body.sml-article-template-page .wp-block-table.is-style-stripes tbody tr:nth-child(odd) {
+  background: #111820 !important;
+}
+body.sml-article-template-page .wp-block-table.is-style-stripes tbody tr:nth-child(even) {
+  background: #0d131a !important;
+}
+body.sml-article-template-page .wp-block-table.is-style-stripes tbody :is(th, td) {
+  color: var(--sml-text) !important;
+}
+body.sml-article-template-page .wp-block-table.is-style-stripes tbody td:last-child {
+  color: var(--sml-green) !important;
+}
 body.sml-article-template-page :is(.post-navigation,.navigation.post-navigation,.wp-block-post-navigation-link,.sml-rh-btn,.sml-rh-panel,[class*="floating"][class*="next"],[class*="floating"][class*="prev"]) { display: none !important; }
 body.sml-article-template-page .entry-content > :is(.sharedaddy,.sd-sharing-enabled,.jetpack-likes-widget-wrapper),
 body.sml-article-template-page #comments,
