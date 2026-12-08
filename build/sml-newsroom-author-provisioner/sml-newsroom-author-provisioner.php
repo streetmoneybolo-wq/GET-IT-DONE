@@ -252,6 +252,10 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 			}
 			$content = self::sanitize_content( isset( $body['content'] ) ? $body['content'] : '' );
 			if ( is_wp_error( $content ) ) { if ( $lock_name ) { delete_option( $lock_name ); } return $content; }
+			if ( $is_target_recap && false === strpos( $content, 'class="wp-block-group sml-alert-report"' ) ) {
+				$content = '<!-- wp:group {"className":"sml-alert-report","layout":{"type":"default"}} -->' . "\n" .
+					'<div class="wp-block-group sml-alert-report">' . "\n" . $content . "\n</div>\n<!-- /wp:group -->";
+			}
 			$post_id = wp_insert_post( wp_slash( array(
 				'ID'             => $existing instanceof WP_Post ? (int) $existing->ID : 0,
 				'post_type'      => 'post',
@@ -271,6 +275,7 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 						'_wpas_skip_all' => 1,
 						'_sml_editorial_desk' => $desk,
 						'_sml_pipeline_version' => 'spotlight-target-v1',
+						'_sml_spotlight_pipeline' => 'two-stage-v1',
 						'_sml_primary_ticker' => $meta['_sml_primary_ticker'],
 						'_sml_source_url' => $meta['_sml_source_url'],
 						'_sml_signal_topic' => 'alert-target-hit',
