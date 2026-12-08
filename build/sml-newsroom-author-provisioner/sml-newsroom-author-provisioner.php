@@ -155,15 +155,20 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 			$body = $request->get_json_params();
 			$slug = (string) ( $body['slug'] ?? '' );
 			$source = (string) ( $body['meta']['_sml_source_url'] ?? '' );
-			if ( ! preg_match( '/^[a-z][a-z0-9-]{0,9}-target-hit-([0-9]{15,25})$/D', $slug, $match ) ||
-				! preg_match( '~^https://discord\.com/channels/938894329076940820/[0-9]{15,25}/' . $match[1] . '$~D', $source ) ) {
+			if ( ! preg_match( '/^([a-z][a-z0-9-]{0,9})-target-hit-([0-9]{15,25})$/D', $slug, $match ) ||
+				! preg_match( '~^https://discord\.com/channels/938894329076940820/[0-9]{15,25}/' . $match[2] . '$~D', $source ) ) {
 				return new WP_Error( 'sml_spotlight_alert_identity_required', 'A matching Making Easy Money alert is required.', array( 'status' => 422 ) );
+			}
+			$ticker = strtoupper( (string) ( $body['meta']['_sml_primary_ticker'] ?? $match[1] ) );
+			if ( ! preg_match( '/^[A-Z][A-Z0-9.\-]{0,9}$/D', $ticker ) || str_replace( '.', '-', strtolower( $ticker ) ) !== $match[1] ) {
+				return new WP_Error( 'sml_spotlight_invalid_ticker', 'The ticker must match the alert recap slug.', array( 'status' => 422 ) );
 			}
 			$body['editorial_desk'] = 'retail-trader-spotlight';
 			$body['content_kind'] = 'article';
 			$body['meta']['_sml_pipeline_version'] = 'spotlight-target-v1';
+			$body['meta']['_sml_primary_ticker'] = $ticker;
 			$request->set_body( wp_json_encode( $body ) );
-			return self::publish( $request );
+			return self::publish( $request, true );
 		}
 
 		public static function authors() {
@@ -192,7 +197,7 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 			return wp_kses( $content, $allowed );
 		}
 
-		public static function publish( WP_REST_Request $request ) {
+		public static function publish( WP_REST_Request $request, $is_target_recap = false ) {
 			$body = $request->get_json_params();
 			$desk = sanitize_key( isset( $body['editorial_desk'] ) ? $body['editorial_desk'] : '' );
 			$ids  = get_option( self::OPTION, array() );
@@ -204,14 +209,26 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 			if ( '' === $slug ) { return new WP_Error( 'sml_newsroom_slug_invalid', 'A valid slug is required.', array( 'status' => 422 ) ); }
 			$existing = get_page_by_path( $slug, OBJECT, 'post' );
 			if ( $existing instanceof WP_Post ) {
-				return new WP_Error( 'sml_duplicate_article', 'A post with this slug already exists.', array( 'status' => 409, 'post_id' => $existing->ID ) );
+				$same_recap = $is_target_recap && (int) $existing->post_author === $author_id &&
+					'spotlight-target-v1' === get_post_meta( $existing->ID, '_sml_pipeline_version', true ) &&
+					( $body['meta']['_sml_source_url'] ?? '' ) === get_post_meta( $existing->ID, '_sml_source_url', true );
+				if ( $same_recap && 'publish' === $existing->post_status ) {
+					return rest_ensure_response( array( 'id' => $existing->ID, 'link' => get_permalink( $existing ), 'status' => 'publish', 'author' => $author_id, 'editorial_desk' => $desk ) );
+				}
+				if ( ! $same_recap || 'draft' !== $existing->post_status ) {
+					return new WP_Error( 'sml_duplicate_article', 'A post with this slug already exists.', array( 'status' => 409, 'post_id' => $existing->ID ) );
+				}
+				// Keep the original proof images and text when retrying a held recap.
+				$body['content'] = $existing->post_content;
+				$body['title'] = $existing->post_title;
+				$body['excerpt'] = $existing->post_excerpt;
+				$body['featured_media'] = (int) get_post_thumbnail_id( $existing );
 			}
 			$content_kind = sanitize_key( isset( $body['content_kind'] ) ? $body['content_kind'] : 'article' );
 			if ( ! in_array( $content_kind, array( 'article', 'short_post' ), true ) ) {
 				return new WP_Error( 'sml_newsroom_content_kind_invalid', 'Content kind must be article or short_post.', array( 'status' => 422 ) );
 			}
 			$meta = isset( $body['meta'] ) && is_array( $body['meta'] ) ? $body['meta'] : array();
-			$is_target_recap = 'retail-trader-spotlight' === $desk && 'spotlight-target-v1' === ( $meta['_sml_pipeline_version'] ?? '' );
 			$category = null;
 			if ( $is_target_recap ) {
 				$category = get_category_by_slug( 'retail-trader-spotlight' );
@@ -236,6 +253,7 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 			$content = self::sanitize_content( isset( $body['content'] ) ? $body['content'] : '' );
 			if ( is_wp_error( $content ) ) { if ( $lock_name ) { delete_option( $lock_name ); } return $content; }
 			$post_id = wp_insert_post( wp_slash( array(
+				'ID'             => $existing instanceof WP_Post ? (int) $existing->ID : 0,
 				'post_type'      => 'post',
 				'post_status'    => 'publish',
 				'post_author'    => $author_id,
@@ -252,6 +270,10 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 						'_jetpack_dont_email_post_to_subs' => true,
 						'_wpas_skip_all' => 1,
 						'_sml_editorial_desk' => $desk,
+						'_sml_pipeline_version' => 'spotlight-target-v1',
+						'_sml_primary_ticker' => $meta['_sml_primary_ticker'],
+						'_sml_source_url' => $meta['_sml_source_url'],
+						'_sml_signal_topic' => 'alert-target-hit',
 					),
 				) : array() ),
 			) ), true );
@@ -264,7 +286,12 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 				if ( isset( $meta[ $key ] ) ) { update_post_meta( $post_id, $key, sanitize_text_field( $meta[ $key ] ) ); }
 			}
 			clean_post_cache( $post_id );
-			return rest_ensure_response( array( 'id' => $post_id, 'link' => get_permalink( $post_id ), 'author' => $author_id, 'editorial_desk' => $desk ) );
+			$status = get_post_status( $post_id );
+			if ( $is_target_recap && 'publish' === $status ) {
+				delete_post_meta( $post_id, '_sml_nq_held' );
+				delete_post_meta( $post_id, '_sml_nq_review_reasons' );
+			}
+			return rest_ensure_response( array( 'id' => $post_id, 'link' => get_permalink( $post_id ), 'status' => $status, 'author' => $author_id, 'editorial_desk' => $desk ) );
 		}
 	}
 
