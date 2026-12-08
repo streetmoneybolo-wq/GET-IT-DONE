@@ -188,6 +188,16 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 			if ( ! in_array( $content_kind, array( 'article', 'short_post' ), true ) ) {
 				return new WP_Error( 'sml_newsroom_content_kind_invalid', 'Content kind must be article or short_post.', array( 'status' => 422 ) );
 			}
+			$meta = isset( $body['meta'] ) && is_array( $body['meta'] ) ? $body['meta'] : array();
+			$is_target_recap = 'retail-trader-spotlight' === $desk && 'spotlight-target-v1' === ( $meta['_sml_pipeline_version'] ?? '' );
+			$category = null;
+			if ( $is_target_recap ) {
+				$category = get_category_by_slug( 'retail-trader-spotlight' );
+				$chart = absint( $body['featured_media'] ?? 0 );
+				if ( ! $category || ! $chart || 'image/png' !== get_post_mime_type( $chart ) || ! wp_get_attachment_url( $chart ) ) {
+					return new WP_Error( 'sml_spotlight_chart_required', 'The Spotlight category and its uploaded PNG chart are required.', array( 'status' => 422 ) );
+				}
+			}
 			$topic_signature = sanitize_text_field( isset( $body['topic_signature'] ) ? $body['topic_signature'] : '' );
 			$lock_name = '';
 			if ( $topic_signature ) {
@@ -212,10 +222,19 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 				'post_name'      => $slug,
 				'post_content'   => $content,
 				'post_mime_type' => '',
+				// These must exist before the transition to publish fires.
+				... ( $is_target_recap ? array(
+					'post_category' => array( (int) $category->term_id ),
+					'meta_input'    => array(
+						'_thumbnail_id' => $chart,
+						'_jetpack_dont_email_post_to_subs' => true,
+						'_wpas_skip_all' => 1,
+						'_sml_editorial_desk' => $desk,
+					),
+				) : array() ),
 			) ), true );
 			if ( is_wp_error( $post_id ) ) { if ( $lock_name ) { delete_option( $lock_name ); } return $post_id; }
 			if ( ! empty( $body['featured_media'] ) ) { set_post_thumbnail( $post_id, absint( $body['featured_media'] ) ); }
-			$meta = isset( $body['meta'] ) && is_array( $body['meta'] ) ? $body['meta'] : array();
 			$meta['_sml_content_kind'] = $content_kind;
 			$meta['_sml_topic_signature'] = $topic_signature;
 			$allowed_meta = array( '_sml_pipeline_version', '_sml_source_url_hash', '_sml_source_url', '_sml_subtitle', '_sml_editorial_desk', '_sml_content_kind', '_sml_topic_signature', 'rank_math_title', 'rank_math_description', 'rank_math_focus_keyword' );
