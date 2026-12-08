@@ -142,6 +142,28 @@ if ( ! class_exists( 'SML_Newsroom_Author_Provisioner' ) ) {
 				'permission_callback' => array( __CLASS__, 'can_publish' ),
 				'callback'            => array( __CLASS__, 'authors' ),
 			) );
+			register_rest_route( 'sml-newsroom/v1', '/spotlight-target-recap', array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'permission_callback' => static function () {
+					return 258456587 === get_current_user_id() && current_user_can( 'publish_posts' ) && current_user_can( 'upload_files' );
+				},
+				'callback'            => array( __CLASS__, 'publish_spotlight_target' ),
+			) );
+		}
+
+		public static function publish_spotlight_target( WP_REST_Request $request ) {
+			$body = $request->get_json_params();
+			$slug = (string) ( $body['slug'] ?? '' );
+			$source = (string) ( $body['meta']['_sml_source_url'] ?? '' );
+			if ( ! preg_match( '/^[a-z][a-z0-9-]{0,9}-target-hit-([0-9]{15,25})$/D', $slug, $match ) ||
+				! preg_match( '~^https://discord\.com/channels/938894329076940820/[0-9]{15,25}/' . $match[1] . '$~D', $source ) ) {
+				return new WP_Error( 'sml_spotlight_alert_identity_required', 'A matching Making Easy Money alert is required.', array( 'status' => 422 ) );
+			}
+			$body['editorial_desk'] = 'retail-trader-spotlight';
+			$body['content_kind'] = 'article';
+			$body['meta']['_sml_pipeline_version'] = 'spotlight-target-v1';
+			$request->set_body( wp_json_encode( $body ) );
+			return self::publish( $request );
 		}
 
 		public static function authors() {
