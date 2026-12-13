@@ -14,7 +14,7 @@
     "artifactName": "StockMarketLoop-${os}.${ext}",
     "files": ["main.js", "package.json", "icon.png"],
     "win": { "target": "nsis", "icon": "icon.png" },
-    "mac": { "target": [{ "target": "dmg", "arch": ["x64", "arm64"] }], "category": "public.app-category.finance", "icon": "icon.png" },
+    "mac": { "target": [{ "target": "dmg", "arch": ["x64", "arm64"] }], "artifactName": "StockMarketLoop-mac-${arch}.${ext}", "category": "public.app-category.finance", "icon": "icon.png" },
     "linux": { "target": "AppImage", "category": "Finance", "icon": "icon.png" }
   }
 }
