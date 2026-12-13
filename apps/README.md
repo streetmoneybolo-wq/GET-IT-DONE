@@ -1,7 +1,6 @@
 # StockMarketLoop apps
 
-All three apps are thin shells around the web app at https://sml-platform-api.onrender.com/app/ (source: services/sml-platform/platform/app-shell),
-so a fix to the web app reaches every device without a new download.
+The desktop app loads https://sml-platform-api.onrender.com/app/; the Android shell is currently configured to load https://stockmarketloop.com/. Confirm the intended Android destination and test sign-in and chart behavior before publishing a replacement APK.
 
 | Where | What | How to get it |
 |---|---|---|
@@ -10,9 +9,7 @@ so a fix to the web app reaches every device without a new download.
 | Windows / Mac / Linux | Install from Chrome/Edge, or the installers | the same page; installers come from `apps/desktop` |
 
 ## Building the downloads
-Actions > "Build the StockMarketLoop apps" > Run workflow. It publishes to the rolling release `app-latest`:
-`StockMarketLoop.apk`, `StockMarketLoop-win.exe`, `StockMarketLoop-mac.dmg`, `StockMarketLoop-linux.AppImage`.
-Then set these on the platform API service in Render so the download page shows the buttons (the file names above can differ, check the release):
+The reconciliation workflow builds test artifacts only; it does not update the rolling `app-latest` release. Download and install each artifact before promoting it. The Mac packages have separate `StockMarketLoop-mac-x64.dmg` and `StockMarketLoop-mac-arm64.dmg` filenames. The current download page has one Mac URL, so architecture selection or a verified universal build is needed before publishing both. After validation, configure the platform API's existing download URLs to point to the chosen published files:
 
 ```
 SML_APP_ANDROID_URL=https://github.com/streetmoneybolo-wq/GET-IT-DONE/releases/download/app-latest/StockMarketLoop.apk
