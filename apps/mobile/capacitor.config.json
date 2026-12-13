@@ -3,7 +3,7 @@
   "appName": "StockMarketLoop",
   "webDir": "www",
   "server": {
-    "url": "https://stockmarketloop.com/",
+    "url": "https://sml-platform-api.onrender.com/app/",
     "cleartext": false,
     "allowNavigation": [
       "stockmarketloop.com",

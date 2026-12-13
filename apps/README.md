@@ -1,6 +1,6 @@
 # StockMarketLoop apps
 
-The desktop app loads https://sml-platform-api.onrender.com/app/; the Android shell is currently configured to load https://stockmarketloop.com/. Confirm the intended Android destination and test sign-in and chart behavior before publishing a replacement APK.
+The desktop and Android shells load https://sml-platform-api.onrender.com/app/. Test sign-in and chart behavior on each platform before publishing replacement installers.
 
 | Where | What | How to get it |
 |---|---|---|
