@@ -2,7 +2,24 @@
   "appId": "com.stockmarketloop.app",
   "appName": "StockMarketLoop",
   "webDir": "www",
-  "server": { "url": "https://sml-platform-api.onrender.com/app/", "cleartext": false, "allowNavigation": ["sml-platform-api.onrender.com", "stockmarketloop.com", "*.stockmarketloop.com"] },
-  "android": { "allowMixedContent": false },
-  "backgroundColor": "#06110d"
+  "server": {
+    "url": "https://stockmarketloop.com/",
+    "cleartext": false,
+    "allowNavigation": [
+      "stockmarketloop.com",
+      "*.stockmarketloop.com",
+      "sml-platform-api.onrender.com",
+      "*.wp.com",
+      "*.wordpress.com",
+      "*.gravatar.com"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "appendUserAgent": "SMLApp/1.0"
+  },
+  "backgroundColor": "#06110d",
+  "ios": {
+    "appendUserAgent": "SMLApp/1.0"
+  }
 }

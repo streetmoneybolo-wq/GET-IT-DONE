@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, shell, Menu } = require('electron');
+const { app, BrowserWindow, shell, Menu, session } = require('electron');
 const APP_URL = 'https://sml-platform-api.onrender.com/app/';
 const INTERNAL = /^https:\/\/(sml-platform-api\.onrender\.com|([a-z0-9-]+\.)?stockmarketloop\.com)(\/|$)/i;
 
@@ -14,6 +14,14 @@ function create() {
 const lock = app.requestSingleInstanceLock();
 if (!lock) app.quit(); else {
   app.on('second-instance', () => { const w = BrowserWindow.getAllWindows()[0]; if (w) { if (w.isMinimized()) w.restore(); w.focus(); } });
-  app.whenReady().then(() => { Menu.setApplicationMenu(null); create(); app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) create(); }); });
+  app.whenReady().then(() => {
+    /* Electron grants every permission a page asks for unless told otherwise. Only our own pages may ask, and only for what the app
+       uses (notifications, the clipboard, full screen, the microphone and camera for rooms); everything else, and every other site, is refused. */
+    const ALLOWED = new Set(['notifications', 'clipboard-sanitized-write', 'clipboard-read', 'fullscreen', 'media']);
+    const ours = (wc, details) => INTERNAL.test(String((details && details.requestingUrl) || (wc && wc.getURL()) || ''));
+    session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => done(ALLOWED.has(permission) && ours(wc, details)));
+    session.defaultSession.setPermissionCheckHandler((wc, permission, origin) => ALLOWED.has(permission) && INTERNAL.test(String(origin || (wc && wc.getURL()) || '') + '/'));
+    if (process.platform === 'win32') app.setAppUserModelId('com.stockmarketloop.desktop');   /* Windows shows notifications under the app's own name */
+    Menu.setApplicationMenu(null); create(); app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) create(); }); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }
