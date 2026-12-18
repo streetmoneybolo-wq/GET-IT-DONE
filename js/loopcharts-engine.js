@@ -391,6 +391,8 @@
   var historyController = null;
   var quoteTimer = null;
   var historyTimer = null;
+  var historyGeneration = 0;
+  var pageHidden = !!document.hidden;
 
   var resizeObserver = new ResizeObserver(function () {
     resizeCanvases();
@@ -496,6 +498,7 @@
   function loadHistory(refresh) {
     if (historyController) historyController.abort();
     historyController = new AbortController();
+    var generation = ++historyGeneration;
     state.loading = true;
     state.error = '';
     setStatus(refresh ? 'Refreshing authoritative candles…' : 'Loading authoritative candles…', 'loading');
@@ -508,12 +511,25 @@
       signal: historyController.signal,
       headers: { Accept: 'application/json' }
     });
-    historyRequest.catch(function () {
-      return fetch(endpoint('history', { symbol: symbol, tf: state.timeframe }), { credentials: 'same-origin', signal: historyController.signal, headers: { Accept: 'application/json' } });
-    }).then(function (response) {
+    function fallbackHistory() {
+      return fetch(endpoint('history', { symbol: symbol, tf: state.timeframe }), { credentials: 'same-origin', signal: historyController.signal, headers: { Accept: 'application/json' } }).then(function (response) {
+        if (!response.ok) throw new Error('History fallback returned ' + response.status);
+        return response.json();
+      });
+    }
+    historyRequest.then(function (response) {
       if (!response.ok) throw new Error('History request returned ' + response.status);
-      return response.json();
+      return response.json().then(function (payload) {
+        if (payload && payload.ok === false && !Array.isArray(payload.bars)) throw new Error(payload.error || 'History feed unavailable');
+        return payload;
+      });
+    }).catch(function (error) {
+      /* A superseded interval request is expected; do not turn its abort into
+         a second request that can compete with the newly selected interval. */
+      if (error && error.name === 'AbortError') throw error;
+      return fallbackHistory();
     }).then(function (payload) {
+      if (generation !== historyGeneration || pageHidden) return;
       var bars = Mathx.normalizeBars(payload && payload.bars);
       if (bars.length >= 2) {
         var wasFollowing = state.follow || state.to >= state.bars.length - 2;
@@ -545,6 +561,7 @@
         showWaiting(message);
       }
     }).catch(function (error) {
+      if (generation !== historyGeneration) return;
       if (error && error.name === 'AbortError') return;
       state.error = error && error.message ? error.message : 'History request failed';
       if (config.demo) {
@@ -558,12 +575,15 @@
         showWaiting('LoopCharts could not verify its history feed. The existing chart remains active.');
       }
     }).finally(function () {
-      state.loading = false;
-      rebuildToolbar();
+      if (generation === historyGeneration) {
+        state.loading = false;
+        rebuildToolbar();
+      }
     });
   }
 
   function pollQuote() {
+    if (pageHidden) return;
     if (config.marketRelay && config.marketRelay.isLive(symbol)) { quoteTimer = window.setTimeout(pollQuote, 5000); return; }
     fetch(endpoint('quote', { symbol: symbol }), {
       credentials: 'same-origin',
@@ -572,8 +592,10 @@
       if (!response.ok) throw new Error('Quote request returned ' + response.status);
       return response.json();
     }).then(function (quote) {
+      if (pageHidden) return;
       var price = Mathx.finite(quote && quote.current);
       state.quote = quote;
+      try { window.dispatchEvent(new CustomEvent('tv2:quote', { detail: Object.assign({ __smlFromChart: true }, quote || {}) })); } catch (_) {}
       if (state.active && state.quality !== 'demo' && price !== null && !/^1[WMQY]$/.test(state.timeframe)) {
         var beforeLength = state.bars.length;
         state.bars = Mathx.mergeProvisionalQuote(state.bars, quote, state.timeframe);
@@ -1347,6 +1369,16 @@
     if (relayOff) relayOff();
     resizeObserver.disconnect();
   }
+  function onVisibility() {
+    pageHidden = !!document.hidden;
+    if (pageHidden) {
+      if (quoteTimer) { clearTimeout(quoteTimer); quoteTimer = null; }
+      return;
+    }
+    if (!state.loading) loadHistory(true);
+    pollQuote();
+  }
+  document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', cleanup, { once: true });
 
   var relayOff = null;
@@ -1363,6 +1395,7 @@
   function applyRelayPrice(price, timestamp) {
     var quote = { current: price, timestamp: timestamp, source: 'massive-stream' };
     state.quote = quote;
+    try { window.dispatchEvent(new CustomEvent('tv2:quote', { detail: Object.assign({ __smlFromChart: true }, quote) })); } catch (_) {}
     if (state.active && state.quality !== 'demo' && !/^1[WMQY]$/.test(state.timeframe)) {
       var beforeLength = state.bars.length;
       state.bars = Mathx.mergeProvisionalQuote(state.bars, quote, state.timeframe);
@@ -1375,6 +1408,6 @@
   loadHistory(false);
   pollQuote();
   historyTimer = window.setInterval(function () {
-    if (state.quality !== 'demo') loadHistory(true);
+    if (!pageHidden && !state.loading && state.quality !== 'demo') loadHistory(true);
   }, 30000);
 }());

@@ -129,14 +129,26 @@
         if (stamp > 0) setTxt(slots.time, new Date(stamp).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET');
       }
     }
+    var chartQuoteAt = 0;
+    function onChartQuote(event) {
+      var q = event && event.detail;
+      if (!q || !q.__smlFromChart || q.symbol && q.symbol !== SYM) return;
+      chartQuoteAt = Date.now();
+      apply(q, false);
+    }
+    window.addEventListener('tv2:quote', onChartQuote);
     function poll() {
+      if (document.hidden) return;
+      /* The native chart owns the authoritative quote stream. Keep this strip
+         as a fallback only when the chart has not produced a quote recently. */
+      if (window.SML_TV2_NATIVE_CHART === 1 && Date.now() - chartQuoteAt < 12000) return;
       if (window.SMLMarketRelay && window.SMLMarketRelay.isLive(SYM) && Date.now() - lastFullAt < 60000) return;
       fetch('/wp-json/sml/v1/quote?symbol=' + SYM, { credentials: 'same-origin' })
         .then(function (r) { return r.json(); })
         .then(function (q) { apply(q, true); try { window.dispatchEvent(new CustomEvent('tv2:quote', { detail: q })); } catch (e) {} })   /* ONE poller: the native chart listens */
         .catch(function () {});
     }
-    poll(); setInterval(poll, 8000);
+    poll(); var pollTimer = setInterval(poll, 8000);
     if (window.SMLMarketRelay) window.SMLMarketRelay.subscribe(SYM, {
       onSnapshot: function (snapshot) {
         var quote = snapshot && snapshot.quote;

@@ -221,24 +221,35 @@ function buildConfluence(bars, p, ind, tf, ctx) {
   const accDist = (i) => { let up = 0, dn = 0; for (let k = Math.max(1, i - 19); k <= i; k++) { if (close[k] >= close[k - 1]) up += vol[k]; else dn += vol[k]; } return up + dn > 0 ? up / (up + dn) : null; };
 
   function scoreAt(i, withPatterns) {
+    const dir = ind.sig[i] < 0 ? -1 : 1;
     const F = [];
     const add = (key, label, max, pts, detail, available = true) => F.push({ key, label, max, pts: available ? pts : 0, ok: available ? pts >= max * 0.6 : null, detail, available });
     const hs = htfState(bars[i].t);
-    add('htf', 'Higher-timeframe trend', 20, hs === 'up' ? 20 : hs === 'flat' ? 8 : 0, hs === null ? 'no higher-timeframe data' : 'next timeframe up is ' + hs, hs !== null);
+    const htfAligned = dir > 0 ? hs === 'up' : hs === 'down';
+    add('htf', 'Higher-timeframe trend', 20, htfAligned ? 20 : hs === 'flat' ? 8 : 0, hs === null ? 'no higher-timeframe data' : 'next timeframe is ' + hs + (htfAligned ? ' · aligned' : ' · against entry'), hs !== null);
     const vr = Number.isFinite(vAvg[i]) && vAvg[i] > 0 ? bars[i].v / vAvg[i] : null, ad = accDist(i);
     if (vr === null || !(bars[i].v > 0)) add('volume', 'Volume', 15, 0, 'no volume data', false);
-    else add('volume', 'Volume', 15, (vr >= 1.2 ? 10 : vr >= 0.9 ? 5 : 0) + (ad != null && ad >= 0.55 ? 5 : 0), (vr).toFixed(2) + '× average volume' + (ad != null ? ', ' + Math.round(ad * 100) + '% of recent volume on up candles' : ''));
+    else {
+      const flowAligned = ad != null && (dir > 0 ? ad >= 0.55 : ad <= 0.45);
+      add('volume', 'Volume', 15, (vr >= 1.2 ? 10 : vr >= 0.9 ? 5 : 0) + (flowAligned ? 5 : 0), (vr).toFixed(2) + '× average volume' + (ad != null ? ', ' + Math.round(ad * 100) + '% of recent volume on up candles' : ''));
+    }
     const r = rs[i], h = mh[i], hPrev = mh[i - 1];
     if (!Number.isFinite(r)) add('momentum', 'Momentum', 15, 0, 'warming up', false);
-    else add('momentum', 'Momentum', 15, (r >= 50 && r <= 70 ? 10 : (r >= 45 && r < 50) || (r > 70 && r <= 78) ? 5 : 0) + (Number.isFinite(h) && h > 0 && h >= (hPrev || 0) ? 5 : 0), 'RSI ' + r.toFixed(0) + (Number.isFinite(h) ? ', MACD histogram ' + (h > 0 ? 'positive' : 'negative') + (h >= (hPrev || 0) ? ' and rising' : ' and falling') : ''));
+    else {
+      const rsiAligned = dir > 0 ? (r >= 50 && r <= 70) : (r <= 50 && r >= 30);
+      const macdAligned = Number.isFinite(h) && (dir > 0 ? h > 0 && h >= (hPrev || 0) : h < 0 && h <= (hPrev || 0));
+      const near = dir > 0 ? ((r >= 45 && r < 50) || (r > 70 && r <= 78)) : ((r > 50 && r <= 55) || (r >= 22 && r < 30));
+      add('momentum', 'Momentum', 15, (rsiAligned ? 10 : near ? 5 : 0) + (macdAligned ? 5 : 0), 'RSI ' + r.toFixed(0) + (Number.isFinite(h) ? ', MACD histogram ' + (h > 0 ? 'positive' : 'negative') + (h >= (hPrev || 0) ? ' and rising' : ' and falling') : ''));
+    }
     const bi = benchAt(bars[i].t);
     if (bi < 0 || ctx.benchSelf) { add('regime', 'Market regime', 15, 0, ctx.benchSelf ? 'this chart is the benchmark' : 'no benchmark data', false); add('rs', 'Relative strength', 10, 0, ctx.benchSelf ? 'this chart is the benchmark' : 'no benchmark data', false); }
     else {
       const above = Number.isFinite(bEma[bi]) ? bC[bi] > bEma[bi] : bC[bi] > sma(bC.slice(0, bi + 1), Math.min(bi + 1, 50)).pop();
-      add('regime', 'Market regime', 15, above ? 15 : 0, 'benchmark is ' + (above ? 'above' : 'below') + ' its long average');
+      const regimeAligned = dir > 0 ? above : !above;
+      add('regime', 'Market regime', 15, regimeAligned ? 15 : 0, 'benchmark is ' + (above ? 'above' : 'below') + ' its long average' + (regimeAligned ? ' · aligned' : ' · against entry'));
       const bj = bi - lookback, ij = i - lookback;
       if (bj < 0 || ij < 0) add('rs', 'Relative strength', 10, 0, 'not enough history', false);
-      else { const mine = close[i] / close[ij] - 1, theirs = bC[bi] / bC[bj] - 1; add('rs', 'Relative strength', 10, mine > theirs ? 10 : 0, (mine * 100).toFixed(0) + '% vs benchmark ' + (theirs * 100).toFixed(0) + '% over ' + lookback + ' candles'); }
+      else { const mine = close[i] / close[ij] - 1, theirs = bC[bi] / bC[bj] - 1, rsAligned = dir > 0 ? mine > theirs : mine < theirs; add('rs', 'Relative strength', 10, rsAligned ? 10 : 0, (mine * 100).toFixed(0) + '% vs benchmark ' + (theirs * 100).toFixed(0) + '% over ' + lookback + ' candles'); }
     }
     if (!patternsFn || !withPatterns) add('structure', 'Chart structure', 25, 0, 'pattern scanner not available', false);
     else {
@@ -252,10 +263,17 @@ function buildConfluence(bars, p, ind, tf, ctx) {
         const bullP = (res.charts || []).filter((c) => recent(c) && c.dir === 'bull'), bearP = (res.charts || []).filter((c) => recent(c) && c.dir === 'bear');
         const above = (res.levels || []).filter((l) => l.kind === 'resistance' && l.p > c0 && l.p - c0 < a), below = (res.levels || []).filter((l) => l.kind === 'support' && l.p < c0 && c0 - l.p <= 2 * a && l.touches >= 2);
         let pts = 12; const notes = [];
-        if (bullP.length) { pts += 8; notes.push('bullish ' + bullP[0].name.replace(/_/g, ' ')); }
-        if (below.length) { pts += 5; notes.push('support just below'); }
-        if (bearP.length) { pts -= 10; notes.push('bearish ' + bearP[0].name.replace(/_/g, ' ') + ' confirmed'); }
-        if (above.length) { pts -= 6; notes.push('resistance right overhead'); }
+        if (dir > 0) {
+          if (bullP.length) { pts += 8; notes.push('bullish ' + bullP[0].name.replace(/_/g, ' ')); }
+          if (below.length) { pts += 5; notes.push('support just below'); }
+          if (bearP.length) { pts -= 10; notes.push('bearish ' + bearP[0].name.replace(/_/g, ' ') + ' confirmed'); }
+          if (above.length) { pts -= 6; notes.push('resistance right overhead'); }
+        } else {
+          if (bearP.length) { pts += 8; notes.push('bearish ' + bearP[0].name.replace(/_/g, ' ')); }
+          if (above.length) { pts += 5; notes.push('resistance just above'); }
+          if (bullP.length) { pts -= 10; notes.push('bullish ' + bullP[0].name.replace(/_/g, ' ') + ' confirmed'); }
+          if (below.length) { pts -= 6; notes.push('support right below'); }
+        }
         add('structure', 'Chart structure', 25, Math.max(0, Math.min(25, pts)), notes.length ? notes.join(', ') : 'nothing decisive');
       }
     }
@@ -266,7 +284,10 @@ function buildConfluence(bars, p, ind, tf, ctx) {
 
   const rawSig = ind.sig.slice(), keptSig = ind.sig.slice(), byIndex = new Map();
   for (let i = 0; i < n; i++) {
-    if (ind.sig[i] !== 1) continue;
+    // Score every directional entry.  The old loop only visited +1, which
+    // meant a short strategy could bypass the same confluence gate entirely
+    // (and its trades were missing from the grade buckets/skip audit).
+    if (ind.sig[i] !== 1 && ind.sig[i] !== -1) continue;
     const c = scoreAt(i, true); byIndex.set(i, c);
     if (c.score < p.minScore) keptSig[i] = 0;
   }
