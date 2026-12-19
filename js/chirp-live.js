@@ -24,7 +24,7 @@
     return m ? decodeURIComponent(m[1]) : '';
   }
   var CLIENT = (function () { try { var k = sessionStorage.getItem('sml_cl_client'); if (!k) { k = Math.random().toString(36).slice(2, 12); sessionStorage.setItem('sml_cl_client', k); } return k; } catch (e) { return Math.random().toString(36).slice(2, 12); } })();
-  var S = { gid: 0, mode: '', joined: false, self: '', me: 0, wants: null, peers: {}, members: [], polling: false, stream: null, talking: false, channel: 0, ice: null, onchange: null, audios: {}, needTap: [], iceAt: 0 };
+  var S = { gid: 0, mode: '', joined: false, self: '', me: 0, wants: null, peers: {}, members: [], polling: false, roomGeneration: 0, stream: null, talking: false, talkGeneration: 0, channel: 0, ice: null, onchange: null, audios: {}, needTap: [], iceAt: 0 };
 
   function hdr(json) { var h = { Authorization: 'Bearer ' + token() }; if (json) h['Content-Type'] = 'application/json'; return h; }
   function parse(r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; e.rejoin = !!j.rejoin; throw e; } return j; }); }
@@ -43,19 +43,21 @@
   function peer(id) { return S.peers[id] || null; }
   function closePeer(id) { var p = S.peers[id]; if (!p) return; try { p.pc.close(); } catch (e) {} delete S.peers[id]; var a = S.audios[id]; if (a) { try { a.pause(); a.srcObject = null; a.remove(); } catch (e) {} delete S.audios[id]; } }
   function newPc(id, outbound) {
+    var generation = S.roomGeneration;
     return ice().then(function (cfg) {
+      if (generation !== S.roomGeneration || !S.joined) return null;
       var pc = new RTCPeerConnection(cfg);
       var p = { pc: pc, outbound: outbound, pending: [], sender: null };
       S.peers[id] = p;
-      pc.onicecandidate = function (ev) { if (ev.candidate) post('signal', { group: S.gid, to: id, type: 'candidate', payload: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate }).catch(function () {}); };
-      pc.onconnectionstatechange = function () { if (pc.connectionState === 'failed') { closePeer(id); if (outbound) offerTo(id); } emit(); };
+      pc.onicecandidate = function (ev) { if (generation === S.roomGeneration && S.peers[id] === p && ev.candidate) post('signal', { group: S.gid, to: id, type: 'candidate', payload: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate }).catch(function () {}); };
+      pc.onconnectionstatechange = function () { if (generation !== S.roomGeneration || S.peers[id] !== p) return; if (pc.connectionState === 'failed') { closePeer(id); if (outbound) offerTo(id); } emit(); };
       if (outbound) {
         var tr = pc.addTransceiver('audio', { direction: 'sendonly' });
         p.sender = tr.sender;
         try { var params = p.sender.getParameters(); params.encodings = params.encodings && params.encodings.length ? params.encodings : [{}]; params.encodings[0].maxBitrate = 128000; p.sender.setParameters(params).catch(function () {}); } catch (e) {}
         if (S.talking && S.stream) { var t = S.stream.getAudioTracks()[0]; if (t) p.sender.replaceTrack(t).catch(function () {}); }
       } else {
-        pc.ontrack = function (ev) { attach(id, ev.streams[0] || new MediaStream([ev.track])); };
+        pc.ontrack = function (ev) { if (generation === S.roomGeneration && S.peers[id] === p) attach(id, ev.streams[0] || new MediaStream([ev.track])); };
       }
       return p;
     });
@@ -81,18 +83,24 @@
   }
   function offerTo(id) {
     if (peer(id)) return Promise.resolve();
+    var generation = S.roomGeneration;
     return newPc(id, true).then(function (p) {
+      if (!p) return;
       return p.pc.createOffer().then(function (o) { return p.pc.setLocalDescription(o); }).then(function () {
+        if (generation !== S.roomGeneration || peer(id) !== p) return;
         return post('signal', { group: S.gid, to: id, type: 'offer', payload: { type: p.pc.localDescription.type, sdp: p.pc.localDescription.sdp } });
       });
-    }).catch(function () { closePeer(id); });
+    }).catch(function () { if (generation === S.roomGeneration) closePeer(id); });
   }
   function handle(sig) {
     var from = String(sig.from), pl = sig.payload || {};
     if (sig.type === 'offer') {
+      var generation = S.roomGeneration;
       closePeer(from);
       return newPc(from, false).then(function (p) {
-        return p.pc.setRemoteDescription(new RTCSessionDescription(pl)).then(function () { return p.pc.createAnswer(); }).then(function (a) { return p.pc.setLocalDescription(a); }).then(function () {
+        if (!p) return;
+        return p.pc.setRemoteDescription(new RTCSessionDescription(pl)).then(function () { if (generation !== S.roomGeneration || peer(from) !== p) return null; return p.pc.createAnswer(); }).then(function (a) { if (!a || generation !== S.roomGeneration || peer(from) !== p) return; return p.pc.setLocalDescription(a); }).then(function () {
+          if (generation !== S.roomGeneration || peer(from) !== p) return;
           flush(from);
           return post('signal', { group: S.gid, to: from, type: 'answer', payload: { type: p.pc.localDescription.type, sdp: p.pc.localDescription.sdp } });
         });
@@ -119,22 +127,27 @@
   }
   function poll() {
     if (!S.joined || S.polling) return;
+    var generation = S.roomGeneration;
     S.polling = true;
     fetch(API + 'poll?group=' + S.gid + '&wait=1&client=' + CLIENT, { headers: hdr(false) }).then(parse).then(function (j) {
+      if (generation !== S.roomGeneration || !S.joined) return;
       S.polling = false;
       var chain = Promise.resolve();
-      (j.signals || []).forEach(function (sig) { chain = chain.then(function () { return handle(sig); }); });
-      chain.then(function () { sync(j.members); if (S.joined) poll(); });
+      (j.signals || []).forEach(function (sig) { chain = chain.then(function () { if (generation === S.roomGeneration && S.joined) return handle(sig); }); });
+      return chain.then(function () { if (generation !== S.roomGeneration || !S.joined) return; sync(j.members); poll(); });
     }).catch(function (e) {
+      if (generation !== S.roomGeneration) return;
       S.polling = false;
       if (!S.joined) return;
-      if (e.rejoin || e.status === 409) { join().catch(function () {}); return; }
-      setTimeout(poll, 2500);
+      if (e.rejoin || e.status === 409) { join().catch(function () { if (generation === S.roomGeneration && S.joined) setTimeout(poll, 2500); }); return; }
+      setTimeout(function () { if (generation === S.roomGeneration) poll(); }, 2500);
     });
   }
   function join() {
     if (!token()) return Promise.reject(new Error('no LOOP-KICK session on this page'));
+    var generation = S.roomGeneration;
     return post('join', { group: S.gid, mode: S.mode }).then(function (j) {
+      if (generation !== S.roomGeneration) return null;
       S.self = String(j.self || S.self); S.me = Number(j.id) || S.me; S.joined = true; sync(j.members); poll(); return j;
     });
   }
@@ -156,8 +169,16 @@
       return join();
     },
     talkStart: function (gid, channelId) {
+      var group = Number(gid);
+      var ready = S.joined && S.mode === 'speaker' && S.gid === group ? Promise.resolve() : api.arm(group);
+      var generation = ++S.talkGeneration;
       var start = function () {
+        if (generation !== S.talkGeneration || !S.joined || S.gid !== group || S.mode !== 'speaker') return null;
         return navigator.mediaDevices.getUserMedia({ audio: AUDIO_OPTS }).then(function (stream) {
+          if (generation !== S.talkGeneration || !S.joined || S.gid !== group || S.mode !== 'speaker') {
+            stream.getTracks().forEach(function (t) { t.stop(); });
+            return null;
+          }
           S.stream = stream; S.talking = true; S.channel = Number(channelId) || 0;
           var t = stream.getAudioTracks()[0];
           Object.keys(S.peers).forEach(function (k) { var p = S.peers[k]; if (p.outbound && p.sender) p.sender.replaceTrack(t).catch(function () {}); });
@@ -166,10 +187,10 @@
           return stream;
         });
       };
-      if (S.joined && S.mode === 'speaker' && S.gid === Number(gid)) return start();
-      return api.arm(gid).then(start);
+      return ready.then(start);
     },
     talkStop: function () {
+      S.talkGeneration++;
       S.talking = false;
       Object.keys(S.peers).forEach(function (k) { var p = S.peers[k]; if (p.outbound && p.sender) p.sender.replaceTrack(null).catch(function () {}); });
       if (S.stream) { S.stream.getTracks().forEach(function (t) { t.stop(); }); S.stream = null; }
@@ -179,6 +200,7 @@
     tapToHear: function () { Object.keys(S.audios).forEach(function (k) { S.audios[k].play().then(function () { S.needTap = []; emit(); }).catch(function () {}); }); },
     stop: function () {
       var was = S.joined; var gid = S.gid;
+      S.roomGeneration++; S.polling = false;
       S.joined = false; api.talkStop();
       Object.keys(S.peers).forEach(closePeer);
       if (was) post('leave', { group: gid }).catch(function () {});
