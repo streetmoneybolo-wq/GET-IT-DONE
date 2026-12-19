@@ -8,7 +8,7 @@ function setup() {
   const mic = new Promise(resolve => { resolveMic = resolve; });
   let micCalls = 0;
   const requests = [];
-  const window = { addEventListener() {} };
+  const window = { addEventListener() {}, SML_GK: { nonce: 'nonce-test' } };
   const context = { window, Promise, Date, Math, setTimeout,
     sessionStorage: { getItem() { return 'test-client'; } },
     document: { getElementById() { return { getAttribute() { return '#session=test'; } }; } },
@@ -52,4 +52,42 @@ test('ordinary talk still opens and releases the microphone', async () => {
   api.talkStop();
   assert.equal(stopped, 1);
   assert.equal(api.state().talking, false);
+});
+
+test('starting and ending talk informs the native open line for the correct group', async () => {
+  const { api, resolveMic, requests } = setup();
+  await api.arm(12);
+  const pending = api.talkStart(12, 7);
+  const track = { stop() {} };
+  resolveMic({ getTracks: () => [track], getAudioTracks: () => [track] });
+  await pending;
+  api.talkStop();
+  await Promise.resolve();
+  const line = requests.filter(([url]) => url === '/wp-json/sml-app/v1/line').map(([, init]) => ({ body: JSON.parse(init.body), nonce: init.headers['X-WP-Nonce'] }));
+  assert.deepEqual(line.map(x => x.body), [
+    { group_id: 12, channel_id: 7, action: 'talk' },
+    { group_id: 12, channel_id: 0, action: 'end' },
+  ]);
+  assert.ok(line.every(x => x.nonce === 'nonce-test'));
+});
+
+test('leaving a speaking room ends its native open line', async () => {
+  const { api, resolveMic, requests } = setup();
+  await api.arm(12);
+  const pending = api.talkStart(12, 7);
+  const track = { stop() {} };
+  resolveMic({ getTracks: () => [track], getAudioTracks: () => [track] });
+  await pending;
+  api.stop();
+  await Promise.resolve();
+  const line = requests.filter(([url]) => url === '/wp-json/sml-app/v1/line').map(([, init]) => JSON.parse(init.body));
+  assert.deepEqual(line.at(-1), { group_id: 12, channel_id: 0, action: 'end' });
+});
+
+test('a listener leaving cannot end the speaker native line', async () => {
+  const { api, requests } = setup();
+  await api.listen(12);
+  api.stop();
+  await Promise.resolve();
+  assert.equal(requests.filter(([url]) => url === '/wp-json/sml-app/v1/line').length, 0);
 });

@@ -18,17 +18,38 @@
   var AUDIO_OPTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, sampleRate: 48000, channelCount: 1 };
 
   function token() {
+    var bridge = window.SmlLoopKickBridge;
+    if (bridge && typeof bridge.getSessionToken === 'function') return bridge.getSessionToken() || '';
     var f = document.getElementById('sml-loop-popup-frame');
     var src = f ? (f.getAttribute('src') || f.getAttribute('data-src') || '') : '';
     var m = /#session=([^&]+)/.exec(src) || /[?&]session=([^&#]+)/.exec(src);
     return m ? decodeURIComponent(m[1]) : '';
   }
   var CLIENT = (function () { try { var k = sessionStorage.getItem('sml_cl_client'); if (!k) { k = Math.random().toString(36).slice(2, 12); sessionStorage.setItem('sml_cl_client', k); } return k; } catch (e) { return Math.random().toString(36).slice(2, 12); } })();
-  var S = { gid: 0, mode: '', joined: false, self: '', me: 0, wants: null, peers: {}, members: [], polling: false, roomGeneration: 0, stream: null, talking: false, talkGeneration: 0, channel: 0, ice: null, onchange: null, audios: {}, needTap: [], iceAt: 0 };
+  var S = { gid: 0, mode: '', active: false, joined: false, joining: null, self: '', me: 0, wants: null, peers: {}, members: [], polling: false, roomGeneration: 0, stream: null, talking: false, talkGeneration: 0, channel: 0, ice: null, onchange: null, audios: {}, needTap: [], iceAt: 0 };
+
+  function refreshSession() {
+    var bridge = window.SmlLoopKickBridge;
+    if (!bridge || typeof bridge.requestSessionRefresh !== 'function') return Promise.resolve(false);
+    return Promise.resolve(bridge.requestSessionRefresh()).catch(function () { return false; });
+  }
 
   function hdr(json) { var h = { Authorization: 'Bearer ' + token() }; if (json) h['Content-Type'] = 'application/json'; return h; }
   function parse(r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; e.rejoin = !!j.rejoin; throw e; } return j; }); }
   function post(p, b) { b = b || {}; b.client = CLIENT; return fetch(API + p, { method: 'POST', headers: hdr(true), body: JSON.stringify(b) }).then(parse); }
+  /* Notify the native open line when an analyst starts or ends a live chirp. */
+  var wpNonce = '';
+  function nonce() {
+    if (wpNonce) return Promise.resolve(wpNonce);
+    var w = window; var n = (w.wpApiSettings && w.wpApiSettings.nonce) || w.SML_GCAT_NONCE || (w.SMLGroupShell && w.SMLGroupShell.nonce) || (w.SML_GK && w.SML_GK.nonce) || '';
+    if (n) { wpNonce = n; return Promise.resolve(n); }
+    return fetch('/wp-admin/admin-ajax.php?action=rest-nonce', { credentials: 'same-origin' }).then(function (r) { return r.text(); }).then(function (t) { wpNonce = /^[a-f0-9]{10}$/.test(t.trim()) ? t.trim() : ''; return wpNonce; }).catch(function () { return ''; });
+  }
+  function wpLine(gid, channel, action) {
+    try {
+      nonce().then(function (n) { if (!n) return; return fetch('/wp-json/sml-app/v1/line', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': n }, body: JSON.stringify({ group_id: Number(gid) || 0, channel_id: Number(channel) || 0, action: action === 'end' ? 'end' : 'talk' }) }); }).catch(function () {});
+    } catch (e) { /* Native notification must not block browser audio. */ }
+  }
   function ice() {
     if (S.ice && Date.now() - S.iceAt < 240000) return Promise.resolve(S.ice);
     return fetch(RENDER + '/api/ice', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) { S.ice = { iceServers: (j && j.iceServers) || [{ urls: 'stun:stun.l.google.com:19302' }] }; S.iceAt = Date.now(); return S.ice; }).catch(function () { return { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }; });
@@ -139,17 +160,23 @@
       if (generation !== S.roomGeneration) return;
       S.polling = false;
       if (!S.joined) return;
+      if (e.status === 401) { refreshSession().then(function () { if (generation === S.roomGeneration && S.joined) setTimeout(poll, 2500); }); return; }
       if (e.rejoin || e.status === 409) { join().catch(function () { if (generation === S.roomGeneration && S.joined) setTimeout(poll, 2500); }); return; }
       setTimeout(function () { if (generation === S.roomGeneration) poll(); }, 2500);
     });
   }
-  function join() {
+  function join(retried) {
     if (!token()) return Promise.reject(new Error('no LOOP-KICK session on this page'));
     var generation = S.roomGeneration;
-    return post('join', { group: S.gid, mode: S.mode }).then(function (j) {
+    var pending = post('join', { group: S.gid, mode: S.mode }).then(function (j) {
       if (generation !== S.roomGeneration) return null;
       S.self = String(j.self || S.self); S.me = Number(j.id) || S.me; S.joined = true; sync(j.members); poll(); return j;
+    }).catch(function (error) {
+      if (error.status !== 401 || retried || generation !== S.roomGeneration) throw error;
+      return refreshSession().then(function (ok) { if (ok && generation === S.roomGeneration) return join(true); throw error; });
     });
+    S.joining = pending;
+    return pending.finally(function () { if (S.joining === pending) S.joining = null; });
   }
 
   /* ---------------- public ---------------- */
@@ -158,14 +185,14 @@
       opts = opts || {};
       if (S.joined && S.gid === gid && S.mode === 'listener') { S.wants = opts.wants || S.wants; S.onchange = opts.onchange || S.onchange; return Promise.resolve(state()); }
       api.stop();
-      S.gid = Number(gid); S.mode = 'listener'; S.me = Number(opts.me) || 0; S.wants = opts.wants || null; S.onchange = opts.onchange || null;
+      S.active = true; S.gid = Number(gid); S.mode = 'listener'; S.me = Number(opts.me) || 0; S.wants = opts.wants || null; S.onchange = opts.onchange || null;
       return join();
     },
     arm: function (gid, opts) {
       opts = opts || {};
       if (S.joined && S.gid === gid && S.mode === 'speaker') { S.onchange = opts.onchange || S.onchange; return Promise.resolve(state()); }
       api.stop();
-      S.gid = Number(gid); S.mode = 'speaker'; S.onchange = opts.onchange || null;
+      S.active = true; S.gid = Number(gid); S.mode = 'speaker'; S.onchange = opts.onchange || null;
       return join();
     },
     talkStart: function (gid, channelId) {
@@ -183,6 +210,7 @@
           var t = stream.getAudioTracks()[0];
           Object.keys(S.peers).forEach(function (k) { var p = S.peers[k]; if (p.outbound && p.sender) p.sender.replaceTrack(t).catch(function () {}); });
           post('signal', { group: S.gid, to: 0, type: 'talk', payload: { on: true, channel: S.channel } }).catch(function () {});
+          wpLine(S.gid, S.channel, 'talk');
           emit();
           return stream;
         });
@@ -191,17 +219,19 @@
     },
     talkStop: function () {
       S.talkGeneration++;
+      var wasTalking = S.talking;
       S.talking = false;
       Object.keys(S.peers).forEach(function (k) { var p = S.peers[k]; if (p.outbound && p.sender) p.sender.replaceTrack(null).catch(function () {}); });
       if (S.stream) { S.stream.getTracks().forEach(function (t) { t.stop(); }); S.stream = null; }
-      if (S.joined) post('signal', { group: S.gid, to: 0, type: 'talk', payload: { on: false } }).catch(function () {});
+      if (S.joined && S.mode === 'speaker' && wasTalking) { post('signal', { group: S.gid, to: 0, type: 'talk', payload: { on: false } }).catch(function () {}); wpLine(S.gid, 0, 'end'); }
       emit();
     },
     tapToHear: function () { Object.keys(S.audios).forEach(function (k) { S.audios[k].play().then(function () { S.needTap = []; emit(); }).catch(function () {}); }); },
     stop: function () {
       var was = S.joined; var gid = S.gid;
-      S.roomGeneration++; S.polling = false;
-      S.joined = false; api.talkStop();
+      S.roomGeneration++; S.polling = false; S.active = false; S.joining = null;
+      if (window.SmlLoopKickBridge && typeof window.SmlLoopKickBridge.releaseSessionRefresh === 'function') window.SmlLoopKickBridge.releaseSessionRefresh();
+      api.talkStop(); S.joined = false;
       Object.keys(S.peers).forEach(closePeer);
       if (was) post('leave', { group: gid }).catch(function () {});
       S.members = []; emit();
@@ -209,6 +239,7 @@
     state: state,
     hasSession: function () { return !!token(); }
   };
+  window.addEventListener('sml-loop-kick:session-refreshed', function () { if (S.active && !S.joined && !S.joining) join().catch(function () {}); });
   window.addEventListener('pagehide', function () { if (S.joined) { try { navigator.sendBeacon && navigator.sendBeacon(API + 'leave', new Blob([JSON.stringify({ group: S.gid })], { type: 'application/json' })); } catch (e) {} } });
   window.SMLChirpLive = api;
 })();
