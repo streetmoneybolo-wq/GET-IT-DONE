@@ -86,4 +86,3 @@ add_action('init', static function () {
         wp_schedule_event(time() + 300, 'hourly', 'sml_lk_delete_push_reconcile');
     }
 });
-

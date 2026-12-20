@@ -22,4 +22,3 @@ sml_lk_delete_push_run(999);check(count($calls)===2,'unlisted account untouched'
 sml_lk_delete_push_queue(456);$options['sml_lk_deleted_push_456_lock']=time();unset($scheduled['sml_lk_delete_push_retry:456']);sml_lk_delete_push_run(456);check(isset($scheduled['sml_lk_delete_push_retry:456']),'locked retry');check(count($calls)===2,'lock prevents duplicate');
 sml_lk_delete_push_queue(789);sml_lk_delete_push_run(789);check(!isset($options['sml_lk_deleted_push_789']) && count($calls)===2,'restored ID protected');
 echo "Push deletion queue tests passed\n";
-
