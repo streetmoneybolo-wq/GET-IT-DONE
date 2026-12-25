@@ -108,12 +108,23 @@ async function run(b,width){
  },games)
  await p.goto('https://fixture.invalid/go-live/')
  await p.evaluate(()=>{window.smlGoLiveConfig={userId:7};document.body.innerHTML=['gl-setup','gl-middle','gl-rail','gl-steps','gl-autosave-label'].map(id=>'<div id="'+id+'"></div>').join('')})
- await inject(php('golive-script'),'window.test={render,saveIngest,LAST,toggleRecording,stream:x=>stream=x,startCapture,stopStream,draft,creatorChat,sendCreatorChat,pollCreatorChat,setApi:x=>{api=x;watchChatUrl=()=>"/test"}};')
+ await inject(php('golive-script'),'window.test={readiness,render,saveIngest,LAST,toggleRecording,stream:x=>stream=x,startCapture,stopStream,draft,creatorChat,sendCreatorChat,pollCreatorChat,setApi:x=>{api=x;watchChatUrl=()=>"/test"}};')
  await p.waitForTimeout(120)
  if(errors.length)throw Error(errors[0])
  console.log(width,'creator buttons',await p.locator('button').count())
  const controls=await p.evaluate(async()=>{
  const t=window.test;let deliver,stopped=0
+ const initial={...t.draft}
+ Object.assign(t.draft,{step:0,audience:'public',schedule:'now',title:'SPY',description:'',thumbUrl:''})
+ t.render()
+ if(!document.querySelector('textarea[data-field="description"]'))throw Error('hidden description')
+ const missing=()=>t.readiness().filter(x=>['title','description','thumb'].includes(x.key)&&!x.ok).length
+ if(missing()!==3)throw Error('public details gate missing')
+ Object.assign(t.draft,{title:'Tracking SPY options into the closing auction',description:'We review the intraday levels and options volume. '.repeat(4),thumbUrl:'https://example.org/thumb.jpg'})
+ if(missing())throw Error('valid stream blocked')
+ t.draft.schedule='later'
+ if(missing())throw Error('scheduled stream metadata rejected')
+ Object.assign(t.draft,initial)
  Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>new Promise(r=>deliver=r)}})
  const inventory=new Set()
  for(let step=0;step<=t.LAST;step++){

@@ -1544,7 +1544,7 @@ if (!function_exists('sml_gl_script')) {
       + '<input data-tag-input="related" placeholder="AMD" style="text-transform:uppercase"></div><div class="cs-hint">Type a symbol and press Enter.</div></div></section>';
   }
   function cardThumb() {
-    return '<section class="cs-card"><h3 style="margin-bottom:6px">Cover picture <span style="font-weight:400;font-size:12.5px;color:#8798ac">(optional)</span></h3>'
+    return '<section class="cs-card"><h3 style="margin-bottom:6px">Cover picture <span style="font-weight:400;font-size:12.5px;color:#8798ac">(required for public streams and schedules)</span></h3>'
       + '<p class="cs-sub">People see this before your video starts.</p><div class="gl-thumb-row">'
       + '<div class="gl-thumb-art">' + (draft.thumbUrl ? '<img src="' + esc(draft.thumbUrl) + '" alt="">' : 'No picture yet') + '</div>'
       + '<div class="gl-thumb-side"><p>Best size: 1280x720<br>Up to 50MB &middot; animated GIFs keep moving</p>'
@@ -1588,10 +1588,9 @@ if (!function_exists('sml_gl_script')) {
   }
 
   function stepSetup() {
-    var html = stepHead(0, 'Give your stream a name. That is all you need here.')
+    var html = stepHead(0, 'For public streams, write a title of 30+ characters and a description of 150+ characters.')
       + cardTitle()
-      + moreButton('setup', 'Add a description and more (optional)')
-      + (moreOpen('setup') ? cardSetupMore() : '')
+      + cardSetupMore()
       + footer('Start over', 'Next: connect your video', true);
     return html;
   }
@@ -1865,7 +1864,7 @@ if (!function_exists('sml_gl_script')) {
   }
 
   function stepAudience() {
-    var html = stepHead(2, 'Choose who can watch and when. Everything else on this step is optional.')
+    var html = stepHead(2, 'Choose who can watch and when. Public streams need a cover picture.')
       + cardAudience() + cardSchedule() + cardThumb() + cardGroup()
       + footer('Back', 'Next: check and go live');
     return html;
@@ -1945,6 +1944,14 @@ if (!function_exists('sml_gl_script')) {
       { key: 'title', label: 'Your stream has a title', ok: !!draft.title.trim(), note: draft.title.trim() ? '' : 'Add one on step 1', fix: 0 },
       { key: 'handle', label: 'Your Watch Page is set up', ok: !!watchChatHandle(), note: watchChatHandle() ? '@' + watchChatHandle() : 'Set a public handle in your profile first', href: cfg.profileUrl || '' }
     ];
+    if (draft.audience === 'public') {
+      var clean = function(v) { return String(v || '').replace(/[\s\u200b]+/g,' ').trim(); };
+      var title = clean(draft.title), desc = clean(draft.description);
+      rows[0].ok = Array.from(title).length >= 30;
+      rows[0].note = rows[0].ok ? '' : 'Use at least 30 characters on step 1';
+      rows.push({key:'description', label:'Describe what viewers will learn', ok:Array.from(desc).length >= 150 && desc.toLowerCase() !== title.toLowerCase(), note:'150+ characters on step 1', fix:0});
+      if (!scheduled) rows.push({key:'thumb',label:'Public cover picture',ok:!!draft.thumbUrl,note:'Upload on step 3',fix:2});
+    }
     if (scheduled) {
       var when = Date.parse(scheduledStartInput());
       rows.push({ key: 'when', label: 'A start date and time in the future', ok: !!(draft.scheduleDate && draft.scheduleTime && when > Date.now()), note: draft.scheduleDate && draft.scheduleTime ? (when > Date.now() ? '' : 'That time has already passed') : 'Pick both on step 3', fix: 2 });
@@ -2034,7 +2041,8 @@ if (!function_exists('sml_gl_script')) {
         description: draft.description,
         ticker: draft.ticker,
         tickers: [draft.ticker].concat(draft.related || []).filter(Boolean),
-        visibility: draft.audience
+        visibility: draft.audience,
+        thumbnail_url: draft.thumbUrl
       }
     }).then(function (payload) {
       draft.live = payload.room || payload || {};

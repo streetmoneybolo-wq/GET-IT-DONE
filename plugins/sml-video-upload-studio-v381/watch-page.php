@@ -121,6 +121,8 @@ if (!function_exists('sml_vus_card')) {
 if (!function_exists('sml_vus_visible_videos')) {
     /** Public + unlisted rows the current viewer is allowed to see, newest first. */
     function sml_vus_visible_videos($exclude_id = '') {
+        // A premiere whose start time has passed is written back to its real audience first, so it shows up here like any video.
+        if (function_exists('sml_vus_settle_premieres')) { sml_vus_settle_premieres(); }
         $library = sml_video_upload_studio_library();
         $viewer = get_current_user_id();
         $rows = array();
@@ -129,7 +131,8 @@ if (!function_exists('sml_vus_visible_videos')) {
                 continue;
             }
             $visibility = $video['visibility'] ?? 'public';
-            if ($visibility === 'private' && (int) ($video['author_id'] ?? 0) !== (int) $viewer) {
+            // Drafts were listed for everyone; like private videos they are for their owner only.
+            if (in_array($visibility, array('private', 'draft'), true) && (int) ($video['author_id'] ?? 0) !== (int) $viewer) {
                 continue;
             }
             if (in_array($visibility, array('members', 'premium'), true)
@@ -216,9 +219,6 @@ if (!function_exists('sml_vus_rest_rail')) {
             'up_next' => $up_next,
             'related' => $related,
             'ticker' => $ticker,
-            // The homepage uses this to keep the recommendation rail hidden
-            // until the public library has enough depth to be useful.
-            'video_count' => count($rows),
         );
     }
 }
@@ -415,6 +415,66 @@ add_action('rest_api_init', 'sml_vus_register_watch_routes');
 /* ------------------------------------------------------------------ */
 /* Renderer                                                            */
 /* ------------------------------------------------------------------ */
+
+if (!function_exists('sml_vus_watch_video_schema')) {
+    /** Search metadata uses the same stored video and visible creator identity as the page. */
+    function sml_vus_watch_video_schema($video, $identity, $context) {
+        $name = (string) $context['title'];
+        $description = trim(wp_strip_all_tags((string) $context['description']));
+        $schema = array(
+            '@context' => 'https://schema.org',
+            '@type' => 'VideoObject',
+            'name' => $name,
+            'description' => $description !== '' ? $description : wp_strip_all_tags($name),
+            'thumbnailUrl' => $context['thumbnail'],
+            'contentUrl' => $context['upcoming'] ? '' : $context['video_url'],
+            // No embedUrl: "?embed=1" returns this whole page, not a bare player, and search engines expect a player there.
+            'publisher' => array('@type' => 'Organization', 'name' => get_bloginfo('name'), 'url' => home_url('/')),
+            'interactionStatistic' => array(
+                '@type' => 'InteractionCounter',
+                'interactionType' => 'https://schema.org/WatchAction',
+                'userInteractionCount' => (int) $context['views'],
+            ),
+        );
+        // Accept only stored absolute timestamps; relative strings must never become "now".
+        $created = trim((string) ($video['created_at'] ?? ''));
+        if (preg_match('/^[1-9]\d{3}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?$/D', $created)) {
+            try {
+                $date = new DateTimeImmutable($created, new DateTimeZone('UTC'));
+                $errors = DateTimeImmutable::getLastErrors();
+                if (!$errors || (!$errors['warning_count'] && !$errors['error_count'])) {
+                    $schema['uploadDate'] = $date->format(DATE_W3C);
+                }
+            } catch (Exception $e) {
+                // An invalid stored date is omitted rather than replaced.
+            }
+        }
+        $author_id = (int) ($video['author_id'] ?? 0);
+        if ($author_id > 0 && !empty($identity['name']) && $identity['name'] !== 'Creator') {
+            $desks = function_exists('sml_nq_desk_authors') ? array_map('intval', (array) sml_nq_desk_authors()) : array();
+            $schema['author'] = array(
+                '@type' => in_array($author_id, $desks, true) ? 'Organization' : 'Person',
+                'name' => $identity['name'],
+            );
+            if (!empty($identity['url'])) { $schema['author']['url'] = $identity['url']; }
+            if (!empty($identity['avatar'])) { $schema['author']['image'] = $identity['avatar']; }
+        }
+        $duration = $video['duration'] ?? 0;
+        if (is_numeric($duration) && $duration > 0 && $duration == (int) $duration) {
+            $schema['duration'] = 'PT' . (int) $duration . 'S';
+        }
+        if ($context['premiere_active']) {
+            $schema['publication'] = array(
+                '@type' => 'BroadcastEvent',
+                'isLiveBroadcast' => true,
+                'startDate' => gmdate('c', $context['premiere_start']),
+                'endDate' => gmdate('c', $context['premiere_end']),
+            );
+            $schema = array_filter($schema, function ($v) { return $v !== ''; });
+        }
+        return $schema;
+    }
+}
 
 if (!function_exists('sml_vus_watch_config')) {
     function sml_vus_watch_config($video) {
@@ -1282,8 +1342,13 @@ if (!function_exists('sml_vus_render_watch_layout')) {
         $premiere_active = $premiere_phase !== '';
         $is_premiere = $premiere_phase === 'upcoming';
         // ?preview_premiere=1 lets the author/admin see exactly what viewers get before the time.
-        $premiere_preview = $is_premiere && !empty($_GET['preview_premiere']) && ((int) $viewer === $author_id || current_user_can('manage_options'));
-        $premiere_gate = $is_premiere && ($premiere_preview || ((int) $viewer !== $author_id && !current_user_can('manage_options')));
+        // $viewer is the name/avatar array, so "(int) $viewer" was always 1 and the author was treated as a stranger. Use the real id.
+        $viewer_user_id = (int) get_current_user_id();
+        $viewer_owns = $viewer_user_id && ($viewer_user_id === $author_id || current_user_can('manage_options'));
+        $premiere_preview = $is_premiere && !empty($_GET['preview_premiere']) && $viewer_owns;
+        $premiere_gate = $is_premiere && ($premiere_preview || !$viewer_owns);
+        // The creator's real audience (an upcoming premiere is stored as "scheduled" with the audience beside it).
+        $audience = function_exists('sml_vus_audience') ? sml_vus_audience($video) : (string) ($video['visibility'] ?? 'public');
 
         $secondary_tickers = array();
         $source_tickers = (array) ($video['tickers'] ?? array());
@@ -1321,11 +1386,13 @@ if (!function_exists('sml_vus_render_watch_layout')) {
         status_header(200);
         nocache_headers();
         header('Content-Type: text/html; charset=' . get_bloginfo('charset'));
+        // Only public videos belong in search: unlisted, members, premium, private and draft pages say so in the header and the head.
+        if ($audience !== 'public') { header('X-Robots-Tag: noindex'); }
 
         echo '<!doctype html><html ' . get_language_attributes() . '><head>';
         echo '<meta charset="' . esc_attr(get_bloginfo('charset')) . '">';
         echo '<meta name="viewport" content="width=device-width, initial-scale=1">';
-        $social_description = wp_trim_words(wp_strip_all_tags($description), 32);
+        $social_description = function_exists("sml_vd_summary") ? sml_vd_summary($video) : wp_trim_words(wp_strip_all_tags($description), 32);
         $social_alt = $title ?: $seo_title;
         $social_image_id = $thumb ? attachment_url_to_postid($thumb) : 0;
         $social_image_meta = $social_image_id ? wp_get_attachment_metadata($social_image_id) : array();
@@ -1343,7 +1410,32 @@ if (!function_exists('sml_vus_render_watch_layout')) {
             $social_image_mime = $social_mimes[$social_ext] ?? '';
         }
 
+        /* The thumbnail is a plain uploaded file, not a media-library item, so its size is read from the file
+           itself (cached) to give og:image:width/height, which link previews need to pick the large card. */
+        if ($thumb && empty($social_image_meta['width'])) {
+            $social_size_key = 'sml_vus_img_' . md5($thumb);
+            $social_size = get_transient($social_size_key);
+            if (!is_array($social_size)) {
+                $social_size = array(0, 0);
+                $social_uploads = wp_upload_dir();
+                $social_base = (string) $social_uploads['baseurl'] . '/';
+                if (0 === strpos($thumb, $social_base)) {
+                    $social_file = (string) $social_uploads['basedir'] . '/' . rawurldecode(substr($thumb, strlen($social_base)));
+                    if (false === strpos($social_file, '..') && is_file($social_file)) {
+                        $social_dims = @getimagesize($social_file);
+                        if (is_array($social_dims)) { $social_size = array((int) $social_dims[0], (int) $social_dims[1]); }
+                    }
+                }
+                set_transient($social_size_key, $social_size, $social_size[0] ? MONTH_IN_SECONDS : DAY_IN_SECONDS);
+            }
+            if (!empty($social_size[0]) && !empty($social_size[1])) {
+                $social_image_meta = array('width' => (int) $social_size[0], 'height' => (int) $social_size[1]);
+            }
+        }
+
         echo '<title>' . ($premiere_phase === 'live' ? 'LIVE PREMIERE: ' : ($premiere_phase === 'upcoming' ? 'PREMIERE: ' : '')) . esc_html($seo_title) . ' - ' . esc_html(get_bloginfo('name')) . '</title>';
+        if ($audience !== 'public') { echo '<meta name="robots" content="noindex">'; }
+        else { echo '<meta name="robots" content="max-image-preview:large,max-video-preview:-1">'; }
         if ($premiere_ts) {   /* every phase: after the premiere the chat room stays attached to the video */
             echo '<meta name="sml:premiere-start" content="' . esc_attr(gmdate('c', $premiere_ts)) . '">';
             echo '<meta name="sml:premiere-duration" content="' . (int) $premiere_dur . '">';
@@ -1356,7 +1448,16 @@ if (!function_exists('sml_vus_render_watch_layout')) {
         echo '<meta property="og:title" content="' . esc_attr($seo_title) . '">';
         echo '<meta property="og:description" content="' . esc_attr($social_description) . '">';
         echo '<meta property="og:url" content="' . esc_url($watch_url) . '">';
-        if (!$is_premiere) { echo '<meta property="og:video" content="' . esc_url($video_url) . '">'; } // no video file before a premiere
+        if (!$is_premiere) { // no video file before a premiere
+            echo '<meta property="og:video" content="' . esc_url($video_url) . '">';
+            echo '<meta property="og:video:secure_url" content="' . esc_url($video_url) . '">';
+            echo '<meta property="og:video:type" content="' . esc_attr($mime) . '">';
+            // Frame size is stored at publish (read in the browser from the file); older videos do not have it.
+            if (!empty($video['width']) && !empty($video['height'])) {
+                echo '<meta property="og:video:width" content="' . absint($video['width']) . '">';
+                echo '<meta property="og:video:height" content="' . absint($video['height']) . '">';
+            }
+        }
         if ($thumb) {
             echo '<meta property="og:image" content="' . esc_url($thumb) . '">';
             echo '<meta property="og:image:secure_url" content="' . esc_url($thumb) . '">';
@@ -1381,31 +1482,24 @@ if (!function_exists('sml_vus_render_watch_layout')) {
         echo '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>';
         echo '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">';
 
-        $schema = array(
-            '@context' => 'https://schema.org',
-            '@type' => 'VideoObject',
-            'name' => $seo_title,
-            'description' => wp_strip_all_tags($description),
-            'thumbnailUrl' => $thumb,
-            'uploadDate' => $video['created_at'] ?? '',
-            'contentUrl' => $is_premiere ? '' : $video_url,
-            'embedUrl' => $is_premiere ? '' : $watch_url . '?embed=1',
-            'interactionStatistic' => array(
-                '@type' => 'InteractionCounter',
-                'interactionType' => 'https://schema.org/WatchAction',
-                'userInteractionCount' => (int) $engagement['views'],
-            ),
-        );
-        if ($premiere_active) {
-            $schema['publication'] = array(
-                '@type' => 'BroadcastEvent',
-                'isLiveBroadcast' => true,
-                'startDate' => gmdate('c', $premiere_ts),
-                'endDate' => gmdate('c', $premiere_end),
-            );
-            $schema = array_filter($schema, function ($v) { return $v !== ''; });
+        $schema = sml_vus_watch_video_schema($video, $identity, array(
+            'title' => $seo_title,
+            'description' => $description,
+            'thumbnail' => $thumb,
+            'video_url' => $video_url,
+            'watch_url' => $watch_url,
+            'upcoming' => $is_premiere,
+            'views' => $engagement['views'],
+            'premiere_active' => $premiere_active,
+            'premiere_start' => $premiere_ts,
+            'premiere_end' => $premiere_end,
+        ));
+        // Key moments (a Clip per chapter + SeekToAction) and the transcript: built by mu-plugins/sml-video-extras.php, which was never called.
+        if (function_exists('sml_vx_schema_extend')) {
+            $schema = sml_vx_schema_extend($schema, $video, $watch_url, $is_premiere);
         }
-        echo '<script type="application/ld+json">' . wp_json_encode($schema) . '</script>';
+        if ($audience === 'public' && function_exists('sml_vd_enrich')) $schema = sml_vd_enrich($schema,$video,$watch_url);
+        echo '<script type="application/ld+json">' . wp_json_encode($schema, JSON_HEX_TAG) . '</script>';
 
         echo '<style>' . sml_vus_watch_styles() . '</style>';
         echo '</head><body><div class="wv-shell">';
@@ -1482,7 +1576,7 @@ if (!function_exists('sml_vus_render_watch_layout')) {
         }
         echo '<span>Market Sentiment</span>';
         echo '<span class="wv-sent wv-neutral" data-sentiment><span>Neutral</span><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 4l7 9h-4.4v7H9.4v-7H5z"/></svg></span>';
-        echo '<span class="wv-views"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.4 12S6 5.6 12 5.6 21.6 12 21.6 12 18 18.4 12 18.4 2.4 12 2.4 12z"/><circle cx="12" cy="12" r="2.8"/></svg><b data-count="views">0 views</b></span>';
+        echo '<span class="wv-views"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.4 12S6 5.6 12 5.6 21.6 12 21.6 12 18 18.4 12 18.4 2.4 12 2.4 12z"/><circle cx="12" cy="12" r="2.8"/></svg><b data-count="views">' . esc_html(sml_vus_compact_number((int) $engagement['views']) . ' views') . '</b></span>';
         echo '<span>&middot;</span><span>' . esc_html($ago) . '</span>';
         echo '</div>';
         echo '<p class="wv-disclaimer">Disclaimer: Information is for educational purposes only and not financial advice. Markets involve risk.</p>';
@@ -1537,11 +1631,22 @@ if (!function_exists('sml_vus_render_watch_layout')) {
         if ($ticker) {
             echo '<div class="wv-fact"><dt>Primary ticker</dt><dd>$' . esc_html($ticker) . '</dd></div>';
         }
-        echo '<div class="wv-fact"><dt>Visibility</dt><dd>' . esc_html(ucfirst((string) ($video['visibility'] ?? 'public'))) . '</dd></div>';
+        echo '<div class="wv-fact"><dt>Visibility</dt><dd>' . esc_html(ucfirst($audience)) . '</dd></div>';
         echo '<div class="wv-fact"><dt>License</dt><dd>Standard StockMarketLoop License</dd></div>';
         echo '</dl></div></div>';
 
-        echo '<div class="wv-panel" id="wv-transcript-panel" role="tabpanel" hidden><div class="wv-empty">No transcript has been generated for this video yet.</div></div>';
+        /* The transcript used to reach the page only through a REST call that robots.txt blocks, so crawlers
+           saw "No transcript". Print the stored text in the HTML (never before a premiere starts). */
+        $transcript_text = '';
+        if (!$premiere_gate && function_exists('sml_vx_row') && function_exists('sml_vx_transcript_text')) {
+            $transcript_row = sml_vx_row((string) ($video['id'] ?? ''));
+            $transcript_text = trim((string) sml_vx_transcript_text(is_array($transcript_row['transcript'] ?? null) ? $transcript_row['transcript'] : null, 30000));
+        }
+        if ($transcript_text !== '') {
+            echo '<div class="wv-panel" id="wv-transcript-panel" role="tabpanel" hidden><details class="wv-transcript-text"><summary>Read the full transcript</summary><p>' . esc_html($transcript_text) . '</p></details></div>';
+        } else {
+            echo '<div class="wv-panel" id="wv-transcript-panel" role="tabpanel" hidden><div class="wv-empty">No transcript has been generated for this video yet.</div></div>';
+        }
 
         echo '<div class="wv-panel" id="wv-chapters-panel" role="tabpanel" hidden>';
         if ($chapters) {
@@ -1614,6 +1719,7 @@ if (!function_exists('sml_vus_render_watch_layout')) {
         echo '</aside></div></div>';
         echo '<script>window.smlWatchConfig=' . wp_json_encode($config) . ';</script>';
         echo '<script>' . sml_vus_watch_script() . '</script>';
+        do_action( 'sml_lca_watch_player', $video );
         if (function_exists('sml_game_panel_assets')) {
             echo sml_game_panel_assets();
         }

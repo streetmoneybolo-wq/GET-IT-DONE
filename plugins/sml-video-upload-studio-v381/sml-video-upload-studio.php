@@ -2,13 +2,51 @@
 /**
  * Plugin Name: StockMarketLoop Video Upload Studio
  * Description: Adds a YouTube-style upload flow at /upload-video/ that publishes into the existing StockMarketLoop video library and watch-page system.
- * Version: 3.8.8
+ * Version: 3.8.12
  * Author: OpenAI
  */
 
 if (!defined('ABSPATH')) {
     exit;
 }
+
+/* Archive policy: creator opt-in is required before an uploaded video becomes
+ * a durable library asset or is eligible for public indexing. */
+if (!function_exists('sml_vus_archive_quality')) {
+    function sml_vus_archive_quality($title, $description, $thumbnail_url, $visibility) {
+        return 'public' === $visibility && strlen(trim((string) $title)) >= 30 && strlen(trim((string) $description)) >= 150 && '' !== trim((string) $thumbnail_url);
+    }
+}
+
+if (!function_exists('sml_vus_retention_sweep')) {
+    function sml_vus_retention_sweep() {
+        $library = function_exists('sml_video_upload_studio_library') ? sml_video_upload_studio_library() : array();
+        $changed = false;
+        foreach ($library as $id => $video) {
+            /* Owner decision 2026-11-29: uploaded videos are kept. This sweep used to delete the file and the
+               library row 24 hours after publish unless archive_opt_in was sent, and the upload wizard never
+               sends it, so every new upload deleted itself. Every row is skipped now; the function and its
+               daily schedule stay in place so nothing that expects the hook breaks. */
+            continue;
+            if (!is_array($video) || !empty($video['archive_opt_in']) || empty($video['expires_at']) || strtotime((string) $video['expires_at']) > time()) { continue; }
+            $url = (string) ($video['video_url'] ?? '');
+            $uploads = wp_upload_dir();
+            if ($url && 0 === strpos($url, (string) $uploads['baseurl'] . '/')) {
+                $file = (string) $uploads['basedir'] . '/' . ltrim(substr($url, strlen((string) $uploads['baseurl'])), '/');
+                if (is_file($file)) { wp_delete_file($file); }
+            }
+            unset($library[$id]);
+            $changed = true;
+        }
+        if ($changed && function_exists('sml_video_upload_studio_save_library')) { sml_video_upload_studio_save_library($library); }
+        // The daily tick doubles as a safety net for premieres whose start time passed with nobody visiting (no deletions).
+        if (function_exists('sml_vus_settle_premieres')) { sml_vus_settle_premieres(); }
+    }
+}
+add_action('sml_vus_retention_sweep', 'sml_vus_retention_sweep');
+// One-off event queued at publish for the premiere start time.
+add_action('sml_vus_premiere_due', function () { if (function_exists('sml_vus_settle_premieres')) { sml_vus_settle_premieres(); } });
+add_action('init', function () { if (!wp_next_scheduled('sml_vus_retention_sweep')) { wp_schedule_event(time() + DAY_IN_SECONDS, 'daily', 'sml_vus_retention_sweep'); } }, 20);
 
 require_once __DIR__ . '/watch-page.php';
 require_once __DIR__ . '/studio-page.php';
@@ -277,8 +315,134 @@ if (!function_exists('sml_video_upload_studio_get_video')) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Audience, premieres, upload ownership (2026-11-29)                  */
+/* ------------------------------------------------------------------ */
+
+if (!function_exists('sml_vus_schedule_ts')) {
+    /** Premiere start as a unix time, 0 when none. New rows store a UTC ISO instant; old rows stored a bare
+     *  "YYYY-MM-DDTHH:MM", which keeps being read the way it always was (as UTC). */
+    function sml_vus_schedule_ts($video) {
+        $raw = is_array($video) ? trim((string) ($video['schedule_at'] ?? '')) : '';
+        if ($raw === '') { return 0; }
+        $ts = strtotime($raw);
+        return $ts ? (int) $ts : 0;
+    }
+}
+
+if (!function_exists('sml_vus_parse_schedule')) {
+    /** Accept only an absolute ISO-8601 instant (zone required) so the server never guesses a time zone. Returns unix time or 0. */
+    function sml_vus_parse_schedule($raw) {
+        $raw = trim((string) $raw);
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/D', $raw, $m)) { return 0; }
+        if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1]) || (int) $m[4] > 23 || (int) $m[5] > 59 || (int) ($m[6] ?? 0) > 59) { return 0; }
+        $date = date_create_immutable($raw);
+        return $date ? (int) $date->getTimestamp() : 0;
+    }
+}
+
+if (!function_exists('sml_vus_audience')) {
+    /** Who may watch. A premiere that has not started is stored as visibility "scheduled" (every existing list
+     *  filter hides that value) and keeps the creator's real choice in "audience"; all other rows use visibility. */
+    function sml_vus_audience($video) {
+        $visibility = sanitize_key((string) (is_array($video) ? ($video['visibility'] ?? 'public') : 'public'));
+        if ($visibility === '') { $visibility = 'public'; }
+        if ($visibility !== 'scheduled') { return $visibility; }
+        $audience = sanitize_key((string) ($video['audience'] ?? ''));
+        return in_array($audience, array('public', 'unlisted', 'private', 'members', 'premium', 'draft'), true) ? $audience : 'public';
+    }
+}
+
+if (!function_exists('sml_vus_settle_premieres')) {
+    /** Once a premiere's start time has passed, write its real audience back into "visibility" so the rail,
+     *  playlists, sitemap and every other filter treat it as a normal video. Returns how many rows changed. */
+    function sml_vus_settle_premieres() {
+        static $ran = false;
+        if ($ran) { return 0; }
+        $ran = true;
+        $library = sml_video_upload_studio_library();
+        $now = time();
+        $settled = array();
+        foreach ($library as $id => $video) {
+            if (!is_array($video) || ($video['visibility'] ?? '') !== 'scheduled') { continue; }
+            $start = sml_vus_schedule_ts($video);
+            if (!$start || $start > $now) { continue; }   // still upcoming, or no readable time: leave it alone
+            $library[$id]['visibility'] = sml_vus_audience($video);
+            $library[$id]['audience'] = $library[$id]['visibility'];
+            $library[$id]['premiered_at'] = gmdate('c', $start);
+            $library[$id]['updated_at'] = gmdate('c');
+            $settled[] = $id;
+        }
+        if (!$settled) { return 0; }
+        sml_video_upload_studio_save_library($library);
+        foreach ($settled as $id) {
+            if ($library[$id]['visibility'] === 'public') {
+                do_action('sml_vus_video_public', $library[$id], 'premiere');   // search-engine ping lives in mu-plugins/sml-video-fixes.php
+            }
+        }
+        return count($settled);
+    }
+}
+
+if (!function_exists('sml_vus_too_large_error')) {
+    function sml_vus_too_large_error($bytes, $limit) {
+        $mb = function ($n) { return rtrim(rtrim(number_format(max(0, (float) $n) / 1048576, 1, '.', ''), '0'), '.'); };
+        return new WP_Error('sml_media_too_large', sprintf('This file is %s MB. The limit is %s MB.', $mb($bytes), $mb($limit)), array('status' => 413, 'limit_bytes' => (int) $limit));
+    }
+}
+
+if (!function_exists('sml_vus_record_upload')) {
+    /** Remember what each user uploaded through the studio route, so publish can refuse a URL they did not upload. */
+    function sml_vus_record_upload($user_id, $url) {
+        $user_id = (int) $user_id;
+        $url = esc_url_raw((string) $url);
+        if (!$user_id || $url === '') { return; }
+        $list = get_user_meta($user_id, 'sml_vus_uploads', true);
+        $list = is_array($list) ? $list : array();
+        unset($list[$url]);
+        $list[$url] = time();
+        if (count($list) > 80) { $list = array_slice($list, -80, null, true); }
+        update_user_meta($user_id, 'sml_vus_uploads', $list);
+    }
+}
+
+if (!function_exists('sml_vus_upload_url_ok')) {
+    /** True when $url is a file under this site's uploads directory with an allowed extension and, when
+     *  $must_be_own is set, one this user uploaded through the studio route. */
+    function sml_vus_upload_url_ok($url, $user_id, $extensions, $must_be_own) {
+        $url = (string) $url;
+        $uploads = wp_upload_dir();
+        $base = wp_parse_url((string) $uploads['baseurl']);
+        $got = wp_parse_url($url);
+        if (!is_array($base) || !is_array($got) || empty($got['host']) || empty($got['path'])) { return false; }
+        if (strtolower((string) ($got['scheme'] ?? '')) !== 'https' && strtolower((string) ($got['scheme'] ?? '')) !== strtolower((string) ($base['scheme'] ?? ''))) { return false; }
+        if (strtolower($got['host']) !== strtolower((string) ($base['host'] ?? '')) || !empty($got['query']) || !empty($got['fragment']) || !empty($got['user'])) { return false; }
+        $path = rawurldecode($got['path']);
+        $root = rtrim(rawurldecode((string) ($base['path'] ?? '')), '/') . '/';
+        if (strpos($path, $root) !== 0 || strpos($path, '..') !== false || strpos($path, "\0") !== false) { return false; }
+        if (!in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), $extensions, true)) { return false; }
+        if (!$must_be_own) { return true; }
+        $list = get_user_meta((int) $user_id, 'sml_vus_uploads', true);
+        if (!is_array($list)) { return false; }
+        foreach (array_keys($list) as $known) {
+            if ($known === $url || rawurldecode((string) $known) === rawurldecode($url)) { return true; }
+        }
+        // Files that came in through another site uploader (the classic studio uses one) are media-library items owned by the user.
+        $attachment_id = (int) attachment_url_to_postid($url);
+        return $attachment_id && (int) get_post_field('post_author', $attachment_id) === (int) $user_id;
+    }
+}
+
 if (!function_exists('sml_video_upload_studio_handle_upload')) {
     function sml_video_upload_studio_handle_upload(WP_REST_Request $request) {
+        /* A request body over post_max_size reaches PHP with $_POST and $_FILES both empty, so this handler
+           used to answer "Choose a photo or video upload". Say what actually happened instead. */
+        $sml_limit = (int) wp_max_upload_size();
+        $sml_sent = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+        if ($sml_limit > 0 && $sml_sent > $sml_limit && empty($_FILES)) {
+            return sml_vus_too_large_error($sml_sent, $sml_limit);
+        }
+
         $kind = sanitize_key((string) $request->get_param('kind'));
         if (!in_array($kind, array('photo', 'video'), true)) {
             return new WP_Error('sml_bad_media_kind', 'Choose a photo or video upload.', array('status' => 400));
@@ -290,6 +454,9 @@ if (!function_exists('sml_video_upload_studio_handle_upload')) {
 
         $file = $_FILES['media'];
         $error = isset($file['error']) ? (int) $file['error'] : UPLOAD_ERR_NO_FILE;
+        if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE || ($error === UPLOAD_ERR_OK && $sml_limit > 0 && (int) ($file['size'] ?? 0) > $sml_limit)) {
+            return sml_vus_too_large_error(max($sml_sent, (int) ($file['size'] ?? 0)), $sml_limit);
+        }
         if ($error !== UPLOAD_ERR_OK) {
             return new WP_Error('sml_media_upload_error', 'The upload did not complete. Try a smaller file or refresh and upload again.', array('status' => 400));
         }
@@ -330,6 +497,7 @@ if (!function_exists('sml_video_upload_studio_handle_upload')) {
         }
 
         $mime = sanitize_mime_type((string) ($upload['type'] ?? ''));
+        sml_vus_record_upload(get_current_user_id(), (string) ($upload['url'] ?? ''));
         return array(
             'url' => esc_url_raw((string) ($upload['url'] ?? '')),
             'type' => $kind === 'video' ? 'video' : 'image',
@@ -360,6 +528,9 @@ if (!function_exists('sml_video_upload_studio_publish_video')) {
         $tags = array_values(array_filter(array_map('sanitize_text_field', (array) $request->get_param('tags'))));
         $hashtags = array_values(array_filter(array_map('sanitize_text_field', (array) $request->get_param('hashtags'))));
         $seo_title = sanitize_text_field((string) $request->get_param('seo_title'));
+        if (function_exists('sml_vd_title') && in_array($visibility,['public','scheduled'],true)) {
+            $seo_title = sml_vd_title(compact('title','ticker','seo_title'));
+        }
         $orbit_cards = function_exists('sml_vus_orbit_sanitize_items') ? sml_vus_orbit_sanitize_items($request->get_param('orbit_cards')) : array();
 
         if (!$title) {
@@ -374,6 +545,20 @@ if (!function_exists('sml_video_upload_studio_publish_video')) {
         if (!$thumbnail_url || 0 !== strpos($thumbnail_url, 'https://')) {
             return new WP_Error('sml_video_thumbnail_required', 'Upload a thumbnail image or GIF before publishing.', array('status' => 400));
         }
+        /* Publish used to accept any URL as the video, so a watch page could be pointed at a file on another
+           site or at someone else's upload. The video must be a file this user uploaded through the studio
+           upload route (admins: any video file in this site's uploads); the thumbnail must be an image in
+           this site's uploads directory. */
+        if (!sml_vus_upload_url_ok($video_url, $user_id, array('mp4', 'm4v', 'mov', 'webm'), !current_user_can('manage_options'))) {
+            return new WP_Error('sml_video_url_not_yours', 'That video file was not uploaded from your account. Upload the video again, then publish.', array('status' => 400));
+        }
+        if (!sml_vus_upload_url_ok($thumbnail_url, $user_id, array('jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp'), false)) {
+            return new WP_Error('sml_video_thumbnail_not_local', 'Upload the thumbnail image again before publishing.', array('status' => 400));
+        }
+        /* Own screening (mu-plugins/sml-video-screening.php): the originality attestation, the word screen on the title and
+           description, and the duplicate-file check. A WP_Error refuses the publish; otherwise these fields go on the row. */
+        $sml_vscreen = function_exists('sml_vscreen_publish_gate') ? sml_vscreen_publish_gate($request, (int) $user_id, $title, $description, $video_url) : null;
+        if (is_wp_error($sml_vscreen)) { return $sml_vscreen; }
 
         $tickers = array();
         foreach ((array) $request->get_param('tickers') as $entry) {
@@ -417,7 +602,37 @@ if (!function_exists('sml_video_upload_studio_publish_video')) {
         $content_type = sanitize_text_field((string) $request->get_param('content_type'));
         $language = sanitize_text_field((string) $request->get_param('language'));
         $recorded_at = sanitize_text_field((string) $request->get_param('recorded_at'));
-        $schedule_at = sanitize_text_field((string) $request->get_param('schedule_at'));
+        /* Premiere time: the browser sends one absolute UTC instant built from the creator's own clock. A bare
+           local "date T time" used to be read as UTC here, which moved every premiere by the creator's UTC offset. */
+        $schedule_raw = trim((string) $request->get_param('schedule_at'));
+        $schedule_at = '';
+        $schedule_ts = 0;
+        if ($schedule_raw !== '' || $visibility === 'scheduled') {
+            $schedule_ts = sml_vus_parse_schedule($schedule_raw);
+            if (!$schedule_ts) {
+                return new WP_Error('sml_video_schedule_invalid', 'The scheduled time could not be read. Reload this page, pick the date and time again, then publish.', array('status' => 400));
+            }
+            if ($schedule_ts <= time()) {
+                return new WP_Error('sml_video_schedule_past', 'The scheduled time has already passed. Pick a time in the future, or choose Publish Now.', array('status' => 400));
+            }
+            if ($schedule_ts > time() + YEAR_IN_SECONDS) {
+                return new WP_Error('sml_video_schedule_far', 'Pick a scheduled time within the next 12 months.', array('status' => 400));
+            }
+            $schedule_at = gmdate('c', $schedule_ts);
+        }
+        /* The creator's audience choice is kept in its own field. While the premiere is upcoming the row is
+           stored as "scheduled" (so the rail, playlists and sitemap keep hiding it); sml_vus_settle_premieres()
+           writes the real audience back at the start time, so a members premiere stays members-only. */
+        $audience = $visibility === 'scheduled' ? 'public' : $visibility;
+        if ($schedule_at !== '') { $visibility = 'scheduled'; }
+        // Read from the file in the browser at upload, so premiere sync and search data have it from the first second.
+        $duration = (int) round((float) $request->get_param('duration'));
+        if ($duration < 1 || $duration > DAY_IN_SECONDS) { $duration = 0; }
+        $video_width = (int) $request->get_param('video_width');
+        $video_height = (int) $request->get_param('video_height');
+        if ($video_width < 16 || $video_width > 16384 || $video_height < 16 || $video_height > 16384) { $video_width = 0; $video_height = 0; }
+		$archive_opt_in = filter_var($request->get_param('archive_opt_in'), FILTER_VALIDATE_BOOLEAN);
+		$index_eligible = $archive_opt_in && sml_vus_archive_quality($title, $description, $thumbnail_url, $visibility);
 
         $video_id = sml_video_upload_studio_generate_id();
         $dist_entity_id = function_exists('sml_dist_numeric_entity_id')
@@ -437,6 +652,8 @@ if (!function_exists('sml_video_upload_studio_publish_video')) {
             'language' => $language,
             'recorded_at' => $recorded_at,
             'schedule_at' => $schedule_at,
+            // Creator-chosen countdown for a premiere; validated against the list in mu-plugins/sml-watch-plus.php ('none' without it or without a schedule).
+            'premiere_theme' => function_exists('sml_wplus_theme') ? sml_wplus_theme($request->get_param('premiere_theme'), $schedule_at) : 'none',
             'author_id' => $user_id,
             'display_name' => sml_video_upload_studio_creator_identity($user_id)['name'],
             'profile_url' => sml_video_upload_studio_creator_identity($user_id)['url'],
@@ -456,8 +673,17 @@ if (!function_exists('sml_video_upload_studio_publish_video')) {
             'created_at' => gmdate('c'),
             'updated_at' => gmdate('c'),
             'watch_url' => sml_video_upload_studio_watch_url($video_id),
+			'archive_opt_in' => $archive_opt_in,
+			'index_eligible' => $index_eligible,
+			// Owner decision 2026-11-29: uploads are kept. archive_opt_in is still accepted but no longer decides anything.
+			'expires_at' => null,
+            'audience' => $audience,
         );
+        if ($duration) { $video['duration'] = $duration; }
+        if ($video_width && $video_height) { $video['width'] = $video_width; $video['height'] = $video_height; }
 
+        // Adds the screening fields (YouTube-first check, first-upload review); it never refuses or fails a publish.
+        if (function_exists('sml_vscreen_apply')) { $video = sml_vscreen_apply($video, $sml_vscreen); }
         $library = sml_video_upload_studio_library();
         $library[$video_id] = $video;
         sml_video_upload_studio_save_library($library);
@@ -467,6 +693,12 @@ if (!function_exists('sml_video_upload_studio_publish_video')) {
         // Loop Letters so every connected platform keeps its own variant.
         if ($visibility === 'public' && function_exists('sml_dist_bundle_from_video')) {
             do_action('sml_dist_event', 'video.publish', sml_dist_bundle_from_video($video));
+        }
+        if ($visibility === 'public') {
+            do_action('sml_vus_video_public', $video, 'publish');   // search-engine ping lives in mu-plugins/sml-video-fixes.php
+        }
+        if ($schedule_ts && !wp_next_scheduled('sml_vus_premiere_due', array($video_id))) {
+            wp_schedule_single_event($schedule_ts + 5, 'sml_vus_premiere_due', array($video_id));
         }
 
         return array(
@@ -515,17 +747,25 @@ if (!function_exists('sml_video_upload_studio_render_watch_page')) {
             return;
         }
 
-        $viewer_id = get_current_user_id();
-        $visibility = $video['visibility'] ?? 'public';
-        $author_id = (int) ($video['author_id'] ?? 0);
-        if ($visibility === 'private' && (int) $viewer_id !== $author_id && !current_user_can('manage_options')) {
-            status_header(403);
-            wp_die('This video is private.');
+        // A premiere whose start time has passed becomes a normal video with its real audience.
+        if (($video['visibility'] ?? '') === 'scheduled' && sml_vus_settle_premieres()) {
+            $video = sml_video_upload_studio_get_video($matches[1]);
         }
-        if (in_array($visibility, array('members', 'premium'), true)
+        $viewer_id = get_current_user_id();
+        // Gate by the creator's real audience: an upcoming premiere is stored as "scheduled" with the audience beside it.
+        $visibility = sml_vus_audience($video);
+        $author_id = (int) ($video['author_id'] ?? 0);
+        $is_owner = $viewer_id && ((int) $viewer_id === $author_id || current_user_can('manage_options'));
+        /* Drafts were public to anyone with the URL. Private and draft are owner/admin only. wp_die() answers
+           500 unless told otherwise, so the 403 is passed explicitly; the header keeps the page out of search. */
+        if (in_array($visibility, array('private', 'draft'), true) && !$is_owner) {
+            header('X-Robots-Tag: noindex, nofollow');
+            wp_die($visibility === 'draft' ? 'This video is a draft and is not published yet.' : 'This video is private.', 'Video unavailable', array('response' => 403));
+        }
+        if (in_array($visibility, array('members', 'premium'), true) && !$is_owner
             && (!function_exists('sml_gl_user_has_content_access') || !sml_gl_user_has_content_access($viewer_id, $author_id))) {
-            status_header(403);
-            wp_die('This video is available to this creator\'s Content Members.');
+            header('X-Robots-Tag: noindex, nofollow');
+            wp_die('This video is available to this creator\'s Content Members.', 'Members video', array('response' => 403));
         }
 
         sml_vus_render_watch_layout($video);
@@ -748,7 +988,7 @@ if (!function_exists('sml_video_upload_studio_footer_boot')) {
     var title = String(draft.title || '').trim() || 'StockMarketLoop video';
     var tickerTag = cashtag(draft.ticker);
     var watchUrl = watchPreviewUrl();
-    var seoTitle = String(draft.seoTitle || '').trim() || (tickerTag ? (tickerTag + ' ' + title) : title);
+    var seoTitle = String(draft.seoTitle || '').trim() || (tickerTag && title.toUpperCase().indexOf(tickerTag.slice(1).toUpperCase()) < 0 ? (tickerTag + ' ' + title) : title);
     var thumb = draft.thumbUrl || cfg.defaultThumbnail || '';
     var description = String(draft.description || '').trim();
     var metaDescription = description.slice(0, 180);
@@ -762,8 +1002,8 @@ if (!function_exists('sml_video_upload_studio_footer_boot')) {
       description: metaDescription || 'Uploaded video on StockMarketLoop.',
       thumbnailUrl: thumb ? [thumb] : [],
       uploadDate: new Date().toISOString(),
-      embedUrl: watchUrl + '?embed=1',
-      contentUrl: watchUrl,
+      url: watchUrl,
+      mainEntityOfPage: watchUrl,
       genre: draft.category || 'Stock Market News',
       keywords: tags.concat(hashtags).join(', ')
     };
@@ -792,6 +1032,11 @@ if (!function_exists('sml_video_upload_studio_footer_boot')) {
     }
     if (String(draft.title || '').length > 100) {
       out.push('Titles must stay under 100 characters.');
+    }
+    if (['scheduled','public'].indexOf(draft.visibility || 'public') >= 0) {
+      var norm = function (v) { return String(v || '').replace(/[\s\u200b]+/g,' ').trim(); };
+      if (Array.from(norm(draft.title)).length < 30) out.push('Give your public video a title of at least 30 characters.');
+      if (Array.from(norm(draft.description)).length < 150 || norm(draft.description).toLowerCase() === norm(draft.title).toLowerCase()) out.push('Write a distinct description of at least 150 characters. Explain the topic and what viewers will learn.');
     }
     if (!String(draft.description || '').trim()) {
       out.push('Add a description so the watch page and search previews are not empty.');
@@ -862,7 +1107,7 @@ if (!function_exists('sml_video_upload_studio_footer_boot')) {
           + '    <div class="sml-upload-field"><label>Title</label><input type="text" maxlength="100" data-field="title" value="' + esc(draft.title) + '"><small>Keep it sharp and market-specific.</small></div>'
           + '    <div class="sml-upload-field"><label>Ticker focus</label><input type="text" data-field="ticker" value="' + esc(draft.ticker) + '" placeholder="NVDA"><small>This becomes a cashtag on the watch page and helps recommendations.</small></div>'
           + '  </div>'
-          + '  <div class="sml-upload-field"><label>Description</label><textarea data-field="description" maxlength="5000" placeholder="Explain the setup, catalyst, targets, risks, or market context.">' + esc(draft.description) + '</textarea><small>The first two lines do most of the work for SEO, previews, and recommendations.</small></div>'
+          + '  <div class="sml-upload-field"><label>Description</label><textarea data-field="description" maxlength="5000" placeholder="Explain the setup, catalyst, targets, risks, or market context.">' + esc(draft.description) + '</textarea><small>Public videos need a title of 30+ characters and 150+ characters describing the topic.</small></div>'
           + '  <div class="sml-upload-grid-2">'
           + '    <div class="sml-upload-field"><label>Category</label><select data-field="category"><option' + (draft.category === 'Stock Market News' ? ' selected' : '') + '>Stock Market News</option><option' + (draft.category === 'Live Trading' ? ' selected' : '') + '>Live Trading</option><option' + (draft.category === 'Education' ? ' selected' : '') + '>Education</option><option' + (draft.category === 'Options' ? ' selected' : '') + '>Options</option><option' + (draft.category === 'Crypto' ? ' selected' : '') + '>Crypto</option><option' + (draft.category === 'AI Stocks' ? ' selected' : '') + '>AI Stocks</option></select></div>'
           + '    <div class="sml-upload-field"><label>Audience</label><select data-field="audience"><option' + (draft.audience === 'Not made for kids' ? ' selected' : '') + '>Not made for kids</option><option' + (draft.audience === 'Made for kids' ? ' selected' : '') + '>Made for kids</option></select></div>'
@@ -1206,15 +1451,13 @@ if (!function_exists('sml_video_upload_studio_footer_boot')) {
         }
 
         if (cfg.pluginPublishEndpoint) {
-          return publishViaPlugin(uploaded).catch(function (error) {
-            if (!cfg.profileChartEndpoint) {
-              throw error;
-            }
-            return publishViaMembers();
-          });
+          // A publish the server refused (originality statement, word screen, duplicate file) stays refused and its message is shown.
+          // It used to be re-sent through the members route, which has no screening.
+          return publishViaPlugin(uploaded);
         }
 
-        return publishViaMembers();
+        // No unscreened route: without the publish endpoint this page cannot publish.
+        return Promise.reject(new Error('Publishing is not available from this page. Open the upload wizard at /upload-video/.'));
       })
       .then(function (payload) {
         var watchUrl = (payload && payload.watch_url)

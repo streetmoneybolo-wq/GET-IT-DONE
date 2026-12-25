@@ -55,9 +55,13 @@ if (!function_exists('sml_cs_script')) {
       short: false,
       surfaces: { ticker: true, groups: true, watchlists: true, profile: true, movers: false, letters: false },
       sectors: [], watchInterest: [],
-      schedule: 'now', scheduleDate: '', scheduleTime: '10:00',
+      schedule: 'now', scheduleDate: '', scheduleTime: '10:00', premiereTheme: 'none',
+      duration: 0, videoWidth: 0, videoHeight: 0,
       push: true,
       publishMode: 'now',
+      // Own screening: the originality statement must be ticked for every video; the YouTube channel is optional.
+      attestOriginal: false,
+      youtube: cfg.vscreenYoutube || '',
       published: null
     };
   }
@@ -198,8 +202,8 @@ if (!function_exists('sml_cs_script')) {
 
   function scoreParts() {
     return [
-      { label: 'Title is optimized', ok: draft.title.trim().length >= 15 && draft.title.length <= 100 },
-      { label: 'Description is valuable', ok: draft.description.trim().length >= 80 },
+      { label: 'Title is optimized', ok: draft.title.trim().length >= 30 && draft.title.length <= 100 },
+      { label: 'Description is valuable', ok: draft.description.trim().length >= 150 },
       { label: 'Tickers are tagged', ok: draft.tickers.length > 0, note: draft.tickers.length + ' tickers' },
       { label: 'Thumbnail is selected', ok: !!draft.thumbUrl },
       { label: 'Chapters added', ok: draft.chapters.length > 0, note: draft.chapters.length + ' chapters' },
@@ -234,12 +238,20 @@ if (!function_exists('sml_cs_script')) {
 
   function errors() {
     var issues = [];
+    if (!draft.thumbUrl) issues.push('Choose a cover image on the details step.');
     if (!draft.uploaded || !draft.uploaded.url) { issues.push('Upload your video file before continuing.'); }
     if (!draft.title.trim()) { issues.push('Add a title before publishing.'); }
     if (draft.title.length > 100) { issues.push('Keep the title under 100 characters.'); }
+    if (draft.publishMode !== 'unlisted' && ['scheduled','public'].indexOf(draft.visibility || 'public') >= 0) {
+      var norm = function (v) { return String(v || '').replace(/[\s\u200b]+/g,' ').trim(); };
+      if (Array.from(norm(draft.title)).length < 30) issues.push('Give your public video a title of at least 30 characters.');
+      if (Array.from(norm(draft.description)).length < 150 || norm(draft.description).toLowerCase() === norm(draft.title).toLowerCase()) issues.push('Write a distinct description of at least 150 characters. Explain the topic and what viewers will learn.');
+    }
     if (!draft.description.trim()) { issues.push('Add a description so the watch page is not empty.'); }
     if (!draft.tickers.length) { issues.push('Tag at least one ticker.'); }
     if (draft.schedule === 'later' && (!draft.scheduleDate || !draft.scheduleTime)) { issues.push('Pick a date and time for the scheduled publish.'); }
+    else if (draft.schedule === 'later' && !(Date.parse(scheduleInstant()) > Date.now())) { issues.push('Pick a scheduled time in the future.'); }
+    if (!draft.attestOriginal) { issues.push('Tick the originality box on the Review step before publishing.'); }
     return issues;
   }
 
@@ -251,17 +263,77 @@ if (!function_exists('sml_cs_script')) {
 
   /* ---------------- upload ---------------- */
 
+  // Megabytes with one decimal: the file is rounded up and the limit down, so the two numbers never read the same when the file is over.
+  function limitMb() { return Math.floor((cfg.maxBytes || 0) / 104857.6) / 10; }
+  function tooLargeMessage(size) {
+    return 'This file is ' + (Math.ceil((size || 0) / 104857.6) / 10) + ' MB. The limit is ' + limitMb() + ' MB.';
+  }
+
+  // Premiere countdown theme. The list comes from mu-plugins/sml-watch-plus.php (filter sml_cs_config), which draws the countdown on
+  // the watch page and validates the value again on the server. Without that file only "none" exists and nothing changes.
+  var PREMIERE_THEMES = (cfg.premiereThemes && typeof cfg.premiereThemes === 'object') ? cfg.premiereThemes : { none: 'None (date only)' };
+  function premiereThemeField() {
+    var chosen = PREMIERE_THEMES[draft.premiereTheme] ? draft.premiereTheme : 'none';
+    var options = Object.keys(PREMIERE_THEMES).map(function (key) {
+      return '<option value="' + esc(key) + '"' + (chosen === key ? ' selected' : '') + '>' + esc(PREMIERE_THEMES[key]) + '</option>';
+    }).join('');
+    return '<div class="cs-field" style="margin-top:12px"><label>Premiere countdown</label>'
+      + '<select class="cs-select" data-field="premiereTheme"' + (draft.schedule === 'later' ? '' : ' disabled') + '>' + options + '</select>'
+      + '<div class="cs-hint">Shown on the watch page until the start time. None keeps the plain start date. You can change it on your own watch page until the premiere starts.</div></div>';
+  }
+
+  // The date and time fields are the creator's own clock. Send one absolute UTC instant so the server never guesses a time zone.
+  function scheduleInstant() {
+    if (draft.schedule !== 'later') { return ''; }
+    var d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(draft.scheduleDate || '');
+    var t = /^(\d{2}):(\d{2})/.exec(draft.scheduleTime || '');
+    if (!d || !t) { return ''; }
+    var when = new Date(+d[1], +d[2] - 1, +d[3], +t[1], +t[2], 0, 0);
+    return isNaN(when.getTime()) ? '' : when.toISOString();
+  }
+
+  // Read length and frame size from the file itself, so the watch page, premiere sync and search data know them at publish.
+  // The review rail's "Schedule" and "Publish Now" choices drive the same schedule switch as the Distribute step.
+  function syncScheduleToMode() {
+    if (draft.publishMode === 'schedule') { draft.schedule = 'later'; }
+    else if (draft.publishMode === 'now') { draft.schedule = 'now'; }
+  }
+
+  function probeVideo(picked) {
+    draft.duration = 0; draft.videoWidth = 0; draft.videoHeight = 0;
+    try {
+      var probe = document.createElement('video');
+      var objectUrl = window.URL.createObjectURL(picked);
+      var finish = function () { try { window.URL.revokeObjectURL(objectUrl); } catch (error) { /* already released */ } };
+      probe.preload = 'metadata';
+      probe.muted = true;
+      probe.onloadedmetadata = function () {
+        if (file === picked) {
+          if (isFinite(probe.duration) && probe.duration > 0) { draft.duration = Math.round(probe.duration); }
+          draft.videoWidth = probe.videoWidth || 0;
+          draft.videoHeight = probe.videoHeight || 0;
+          save();
+        }
+        finish();
+      };
+      probe.onerror = finish;
+      probe.src = objectUrl;
+    } catch (error) { /* metadata is optional: the watch page backfills duration on first play */ }
+  }
+
   function acceptFile(picked) {
     if (!picked) { return; }
     if (!/^video\//.test(picked.type) && !/\.(mp4|mov|webm|m4v)$/i.test(picked.name)) {
       window.alert('Choose an MP4, MOV or WebM video file.');
       return;
     }
-    if (picked.size > cfg.maxBytes) {
-      window.alert('That file is larger than the 20GB limit.');
+    // Stop before uploading: the server refuses anything over its limit (the form wrapper adds a few KB to the file).
+    if (cfg.maxBytes && picked.size > cfg.maxBytes - 8192) {
+      window.alert(tooLargeMessage(picked.size));
       return;
     }
     file = picked;
+    probeVideo(picked);
     draft.fileName = picked.name;
     draft.fileSize = picked.size;
     draft.uploadPct = 0;
@@ -302,7 +374,10 @@ if (!function_exists('sml_cs_script')) {
         draft.uploadState = 'done';
       } else {
         draft.uploadState = 'error';
-        draft.uploadError = payload.message || ('Upload failed (' + xhr.status + ').');
+        // 413 can come from the web server with no JSON body, so build the same message here.
+        draft.uploadError = (xhr.status === 413 || payload.code === 'sml_media_too_large')
+          ? (payload.code === 'sml_media_too_large' && payload.message ? payload.message : tooLargeMessage(file ? file.size : draft.fileSize))
+          : (payload.message || ('Upload failed (' + xhr.status + ').'));
       }
       xhr = null;
       save();
@@ -339,6 +414,7 @@ if (!function_exists('sml_cs_script')) {
     draft.uploadPct = 0;
     draft.uploaded = null;
     draft.uploadState = 'idle';
+    draft.duration = 0; draft.videoWidth = 0; draft.videoHeight = 0;
     save();
     render();
   }
@@ -422,7 +498,7 @@ if (!function_exists('sml_cs_script')) {
       + '<div class="cs-drop" data-drop>' + icon('cloud', 46)
       + '<b>Drag &amp; drop your video file here</b><div class="cs-or">or</div>'
       + '<button class="cs-drop-btn" data-pick="video">Choose File</button>'
-      + '<small>MP4, MOV, WebM &nbsp;&bull;&nbsp; Up to 20GB &nbsp;&bull;&nbsp; Max 6 hours</small></div>'
+      + '<small>MP4, MOV, WebM &nbsp;&bull;&nbsp; Up to ' + limitMb() + ' MB per file</small></div>'
       + '<input type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v" hidden data-input="video">'
       + '<div class="cs-imports">'
       + [['Import from', 'Google Drive', 'link'], ['Import from', 'Dropbox', 'link'], ['Import from', 'URL', 'link'], ['Record from', 'Camera', 'camera'], ['Go Live', 'Instead', 'live']].map(function (item, index) {
@@ -511,9 +587,9 @@ if (!function_exists('sml_cs_script')) {
 
   function stepDetails() {
     var html = '<section class="cs-card"><h2>Video Details</h2><p class="cs-sub">Give your video the information viewers and search need.</p>'
-      + '<div class="cs-field"><label>Title<span class="cs-count">' + draft.title.length + ' / 100</span></label>'
+      + '<div class="cs-field"><label>Title · 30+ for public videos<span class="cs-count">' + draft.title.length + ' / 100</span></label>'
       + '<input class="cs-input" data-field="title" maxlength="100" value="' + esc(draft.title) + '" placeholder="$INLF Alert Breakdown: 155% Move in Under 30 Minutes"></div>'
-      + '<div class="cs-field"><label>Description<span class="cs-count">' + draft.description.length + ' / 5000</span></label>'
+      + '<div class="cs-field"><label>Description · 150+ for public videos<span class="cs-count">' + draft.description.length + ' / 5000</span></label>'
       + '<textarea class="cs-area" data-field="description" maxlength="5000" placeholder="Explain the setup, catalyst, targets, risks, or market context.">' + esc(draft.description) + '</textarea></div>'
       + '<div class="cs-field"><label>Tags</label><div class="cs-tags" data-tags="tags">'
       + draft.tags.map(function (tag, index) {
@@ -669,7 +745,7 @@ if (!function_exists('sml_cs_script')) {
       + '<button class="cs-radio' + (draft.schedule === 'now' ? ' cs-on' : '') + '" style="margin-bottom:8px;padding:11px" data-schedule="now"><i></i><span><b>Publish Now</b></span></button>'
       + '<button class="cs-radio' + (draft.schedule === 'later' ? ' cs-on' : '') + '" style="padding:11px" data-schedule="later"><i></i><span><b>Schedule for Later</b></span></button>'
       + '<div class="cs-row" style="margin-top:12px"><input type="date" class="cs-input" data-field="scheduleDate" value="' + esc(draft.scheduleDate) + '"' + (draft.schedule === 'later' ? '' : ' disabled') + '>'
-      + '<input type="time" class="cs-input" data-field="scheduleTime" value="' + esc(draft.scheduleTime) + '"' + (draft.schedule === 'later' ? '' : ' disabled') + '></div></div></div>'
+      + '<input type="time" class="cs-input" data-field="scheduleTime" value="' + esc(draft.scheduleTime) + '"' + (draft.schedule === 'later' ? '' : ' disabled') + '></div>' + premiereThemeField() + '</div></div>'
       + '<div><div class="cs-label">Push Notification</div><div class="cs-hint" style="margin-bottom:12px">Send a push notification to followers.</div>'
       + '<div class="cs-card" style="padding:16px;margin:0"><button class="cs-surface" data-push role="switch" aria-checked="' + (draft.push ? 'true' : 'false') + '" title="' + COMING + '" style="opacity:.55">'
       + '<span class="cs-surface-ico">' + icon('bell', 15) + '</span><span><b>Notify followers on publish</b><small class="cs-opt">Coming soon</small></span><span class="cs-toggle"></span></button></div></div></div>';
@@ -753,6 +829,14 @@ if (!function_exists('sml_cs_script')) {
 
     html += '<div class="cs-warn-box" style="margin-top:18px">' + icon('help', 18)
       + '<div>Double-check ticker accuracy. Incorrect tickers may reduce discoverability and trust.</div></div>';
+
+    // Originality statement (required; the server refuses a publish without it) and the optional YouTube channel.
+    html += '<div class="cs-card" style="margin:18px 0 0"><h3>Original content</h3>'
+      + '<label style="display:flex;gap:10px;align-items:flex-start;margin-top:10px;cursor:pointer"><input type="checkbox" data-vscreen="attest" style="margin-top:3px;width:18px;height:18px;flex:0 0 auto"' + (draft.attestOriginal ? ' checked' : '') + '>'
+      + '<span>This video is my original work and has not been published on YouTube or anywhere else first. I understand videos published elsewhere first are not monetized.</span></label>'
+      + '<div class="cs-field" style="margin-top:14px"><label>Your YouTube channel (optional)</label>'
+      + '<input class="cs-input" data-field="youtube" maxlength="200" value="' + esc(draft.youtube || '') + '" placeholder="https://www.youtube.com/@yourchannel"></div>'
+      + '<p class="cs-sub" style="margin:8px 0 0">If you link a channel, its recent uploads are compared with this title. A video that was on YouTube first stays public here but is not monetized. Videos are not scanned automatically for what they show; viewers can report a video and reports are reviewed by a person.</p></div>';
 
     if (issues.length) {
       html += '<div class="cs-warn-box" style="margin-top:12px;background:rgba(255,86,110,.08);border-color:rgba(255,86,110,.28);color:#ffb3bd">'
@@ -855,6 +939,7 @@ if (!function_exists('sml_cs_script')) {
       + '<dt>Published</dt><dd>' + esc(published.published_label || 'Just now') + '</dd>'
       + '<dt>Visibility</dt><dd>' + esc(visibilityLabel()) + '</dd>'
       + '<dt>Content Type</dt><dd>' + esc(draft.contentType) + '</dd>'
+      + (published.screening ? '<dt>Monetization</dt><dd>' + esc(published.screening.label) + '</dd>' : '')
       + '<dt>Watch URL</dt><dd style="word-break:break-all"><a style="color:#2b6cff" href="' + esc(published.watch_url || '#') + '">' + esc(published.watch_url || '') + '</a></dd></dl></div></div>'
       + '<div class="cs-cta-row">'
       + '<a class="cs-cta cs-primary" href="' + esc(published.watch_url || '#') + '">View Live Video' + icon('arrow', 17) + '</a>'
@@ -927,9 +1012,9 @@ if (!function_exists('sml_cs_script')) {
     pushActivity('Upload received', 'done');
     render();
 
-    var visibility = draft.publishMode === 'unlisted' ? 'unlisted'
-      : (draft.publishMode === 'schedule' || draft.schedule === 'later') ? 'scheduled'
-      : draft.visibility;
+    // The audience the creator chose always travels as-is; a schedule is sent beside it in schedule_at.
+    // (It used to be replaced by "scheduled", which turned a members or premium premiere public.)
+    var visibility = draft.publishMode === 'unlisted' ? 'unlisted' : draft.visibility;
 
     var payload = {
       title: draft.title,
@@ -953,7 +1038,13 @@ if (!function_exists('sml_cs_script')) {
       surfaces: Object.keys(draft.surfaces).filter(function (k) { return draft.surfaces[k]; }),
       sectors: draft.sectors,
       watch_interest: draft.watchInterest,
-      schedule_at: draft.schedule === 'later' ? (draft.scheduleDate + 'T' + draft.scheduleTime) : ''
+      schedule_at: scheduleInstant(),
+      premiere_theme: draft.schedule === 'later' ? (draft.premiereTheme || 'none') : 'none',
+      duration: draft.duration || 0,
+      video_width: draft.videoWidth || 0,
+      video_height: draft.videoHeight || 0,
+      attest_original: !!draft.attestOriginal,
+      youtube_channel: draft.youtube || ''
     };
 
     setTask('details', 'run', 18);
@@ -974,6 +1065,7 @@ if (!function_exists('sml_cs_script')) {
           watch_url: response.watch_url || (response.video && response.video.watch_url) || '',
           title: (response.video && response.video.title) || draft.title,
           published_label: new Date().toLocaleString(),
+          screening: response.screening || null,
           engagement: { views: 0, likes: 0, comments: 0, saves: 0 }
         };
         publishing = false;
@@ -1151,7 +1243,7 @@ if (!function_exists('sml_cs_script')) {
     if (sched) { draft.schedule = sched.getAttribute('data-schedule'); save(); render(); return; }
 
     var mode = target.closest('[data-publish-mode]');
-    if (mode) { draft.publishMode = mode.getAttribute('data-publish-mode'); save(); render(); return; }
+    if (mode) { draft.publishMode = mode.getAttribute('data-publish-mode'); syncScheduleToMode(); save(); render(); return; }
 
     var surface = target.closest('[data-surface]');
     if (surface && !surface.disabled) {
@@ -1192,7 +1284,7 @@ if (!function_exists('sml_cs_script')) {
     if (event.target.closest('[data-next]')) { draft.step = Math.min(4, draft.step + 1); save(); render(); return; }
     if (event.target.closest('[data-publish]')) { publish(); return; }
     var mode = event.target.closest('[data-publish-mode]');
-    if (mode) { draft.publishMode = mode.getAttribute('data-publish-mode'); save(); render(); }
+    if (mode) { draft.publishMode = mode.getAttribute('data-publish-mode'); syncScheduleToMode(); save(); render(); }
   });
 
   if (stepper) {
@@ -1230,6 +1322,7 @@ if (!function_exists('sml_cs_script')) {
   });
 
   content.addEventListener('change', function (event) {
+    if (event.target.getAttribute('data-vscreen') === 'attest') { draft.attestOriginal = !!event.target.checked; save(); render(); return; }
     var field = event.target.getAttribute('data-field');
     if (field) { draft[field] = event.target.value; save(); return; }
 
@@ -1317,7 +1410,8 @@ SMLSTUDIOJS;
 
 if (!function_exists('sml_cs_render_studio')) {
     function sml_cs_render_studio() {
-        $config = sml_cs_config();
+        // The screening plugin adds the creator's linked YouTube channel for the Review step.
+        $config = apply_filters('sml_cs_config', sml_cs_config());
         $user_id = get_current_user_id();
 
         status_header(200);
@@ -1434,8 +1528,11 @@ if (!function_exists('sml_cs_intercept_upload_page')) {
         if ($path !== sml_video_upload_studio_page_slug()) {
             return;
         }
+        /* The old "classic" uploader (?classic) had no originality statement and, when the server refused a publish, re-sent the
+           video through the members route, which has no screening. Nothing on the site links to it, so the address now opens the wizard. */
         if (isset($_GET['classic'])) {
-            return;
+            wp_safe_redirect(home_url('/' . sml_video_upload_studio_page_slug() . '/'), 302);
+            exit;
         }
 
         // Creator Studio opens at 200 Loop Bucks. Anyone who has already

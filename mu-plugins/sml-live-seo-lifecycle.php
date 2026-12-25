@@ -25,11 +25,14 @@ function sml_lsl_pick_record($user_id) {
     return $best;
 }
 
-function sml_lsl_mark_live($user_id, $title_hint = '') {
+function sml_lsl_mark_live($user_id, $title_hint = '', $details = []) {
     if (!sml_lsl_ready()) { return null; }
     $user_id = (int) $user_id;
     $now = gmdate('c');
     $row = sml_lsl_pick_record($user_id);
+    if ($row && $title_hint !== '' && (($row['visibility'] ?? '') !== 'public' ||
+        ($row['status'] === 'scheduled' && ($title_hint !== ($row['title'] ?? '') || abs(strtotime($row['scheduled_at'] ?? '') - time()) > 3600)))) $row = null;
+    $reconnect = $row && $row['status'] === 'live';
     if (!$row) {
         $handle = function_exists('sml_ppe_public_handle') ? (string) sml_ppe_public_handle($user_id) : '';
         $row = array(
@@ -47,11 +50,20 @@ function sml_lsl_mark_live($user_id, $title_hint = '') {
             'updated_at' => $now,
         );
     }
-    if ((string) ($row['status'] ?? '') === 'live') { return $row; }   // reconnect: already live
+    $before = $row;
+    if ($title_hint !== '') $row['title'] = $title_hint;
+    foreach ($details as $key => $value) if ($value !== '') $row[$key] = $value;
+    if ($reconnect) {
+        if ($before !== $row) {
+            $row['updated_at'] = $now;
+            sml_scheduled_live_store($user_id, $row, true);
+        }
+        return $row;
+    }
     $row['status'] = 'live';
     $starts = strtotime((string) ($row['scheduled_at'] ?? ''));
     // BroadcastEvent.startDate comes from scheduled_at; a stale or missing start becomes "now".
-    if (!$starts || $starts < time() - 15 * MINUTE_IN_SECONDS) { $row['scheduled_at'] = $now; }
+    if (!$starts || $starts > time() || $starts < time() - 15 * MINUTE_IN_SECONDS) { $row['scheduled_at'] = $now; }
     $row['started_at'] = $now;
     $row['updated_at'] = $now;
     sml_scheduled_live_store($user_id, $row, true);
@@ -112,7 +124,13 @@ add_filter('rest_request_after_callbacks', function ($response, $handler, $reque
     if ((int) $rest->get_status() >= 300 || !is_user_logged_in()) { return $response; }
     if ($route === '/sml-group-live/v1/start' || $route === '/sml/v1/group/live-room/start') {
         $visibility = sanitize_key((string) ($request->get_param('visibility') ?: 'public'));
-        if ($visibility === 'public') { sml_lsl_mark_live(get_current_user_id(), sanitize_text_field((string) $request->get_param('title'))); }
+        if ($visibility === 'public' && ($request->has_param('visibility') || !$request->get_param('group_id'))) {
+            sml_lsl_mark_live(get_current_user_id(), sanitize_text_field((string)$request->get_param('title')), [
+                'description'=>sanitize_textarea_field((string)$request->get_param('description')),
+                'ticker'=>sanitize_text_field((string)$request->get_param('ticker')),
+                'thumbnail_url'=>esc_url_raw((string)$request->get_param('thumbnail_url'))
+            ]);
+        }
     } elseif ($route === '/sml-group-live/v1/stop' || $route === '/sml/v1/group/live-room/end') {
         sml_lsl_mark_ended(get_current_user_id());
     }
@@ -121,8 +139,9 @@ add_filter('rest_request_after_callbacks', function ($response, $handler, $reque
 
 /* ---- safety net: close streams whose end signal never arrived (live-room times are UTC: current_time('mysql', true)) ----
    A stream stays live only while something proves it: an active studio room with a fresh
-   heartbeat, or the creator's encoder key reporting is_live. With neither for 6 hours, it is
-   closed. ended_at is the last real evidence (the matching room's last heartbeat), otherwise the
+   heartbeat, or the creator's encoder key reporting is_live. With neither for 20 minutes, it is
+   closed (was 6 hours: "Go live now" with no encoder showed LIVE all afternoon; sml-live-fixes.php
+   runs this sweep every 10 minutes and clears an encoder key whose playlist is gone). ended_at is the last real evidence (the matching room's last heartbeat), otherwise the
    start time, and end_reason says it was closed automatically — no length is invented. */
 function sml_lsl_on_air($user_id) {
     global $wpdb;
@@ -166,7 +185,7 @@ function sml_lsl_sweep_stale($only_user = 0) {
         foreach ($rows as $row) {
             if (!is_array($row) || empty($row['id']) || (string) ($row['status'] ?? '') !== 'live') { continue; }
             $seen = max((int) strtotime((string) ($row['updated_at'] ?? '')), (int) strtotime((string) ($row['started_at'] ?? '')));
-            if ($seen > time() - 6 * HOUR_IN_SECONDS) { continue; }
+            if ($seen > time() - 20 * MINUTE_IN_SECONDS) { continue; }
             sml_lsl_end_row($uid, $row, sml_lsl_last_evidence($uid, $row), 'auto_closed_no_signal');
             $closed[] = array('user_id' => $uid, 'stream_id' => $row['id']);
         }

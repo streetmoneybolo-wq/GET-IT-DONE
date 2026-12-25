@@ -94,6 +94,7 @@
       visibility: 'public',
       embeddingAllowed: true,
       commentsAllowed: true,
+		archiveOptIn: false,
       publishDate: schedule.date,
       publishTime: schedule.time,
       seoTitle: '',
@@ -187,7 +188,7 @@
     var title = String(draft.title || '').trim() || 'StockMarketLoop video';
     var tickerTag = cashtag(draft.ticker);
     var watchUrl = watchPreviewUrl();
-    var seoTitle = String(draft.seoTitle || '').trim() || (tickerTag ? (tickerTag + ' ' + title) : title);
+    var seoTitle = String(draft.seoTitle || '').trim() || (tickerTag && title.toUpperCase().indexOf(tickerTag.slice(1).toUpperCase()) < 0 ? (tickerTag + ' ' + title) : title);
     var thumb = draft.thumbUrl || cfg.defaultThumbnail || '';
     var description = String(draft.description || '').trim();
     var metaDescription = description.slice(0, 180);
@@ -201,8 +202,8 @@
       description: metaDescription || 'Uploaded video on StockMarketLoop.',
       thumbnailUrl: thumb ? [thumb] : [],
       uploadDate: new Date().toISOString(),
-      embedUrl: watchUrl + '?embed=1',
-      contentUrl: watchUrl,
+      url: watchUrl,
+      mainEntityOfPage: watchUrl,
       genre: draft.category || 'Stock Market News',
       keywords: tags.concat(hashtags).join(', ')
     };
@@ -231,6 +232,11 @@
     }
     if (String(draft.title || '').length > 100) {
       out.push('Titles must stay under 100 characters.');
+    }
+    if (['scheduled','public'].indexOf(draft.visibility || 'public') >= 0) {
+      var norm = function (v) { return String(v || '').replace(/[\s\u200b]+/g,' ').trim(); };
+      if (Array.from(norm(draft.title)).length < 30) out.push('Give your public video a title of at least 30 characters.');
+      if (Array.from(norm(draft.description)).length < 150 || norm(draft.description).toLowerCase() === norm(draft.title).toLowerCase()) out.push('Write a distinct description of at least 150 characters. Explain the topic and what viewers will learn.');
     }
     if (!String(draft.description || '').trim()) {
       out.push('Add a description so the watch page and search previews are not empty.');
@@ -301,7 +307,7 @@
           + '    <div class="sml-upload-field"><label>Title</label><input type="text" maxlength="100" data-field="title" value="' + esc(draft.title) + '"><small>Keep it sharp and market-specific.</small></div>'
           + '    <div class="sml-upload-field"><label>Ticker focus</label><input type="text" data-field="ticker" value="' + esc(draft.ticker) + '" placeholder="NVDA"><small>This becomes a cashtag on the watch page and helps recommendations.</small></div>'
           + '  </div>'
-          + '  <div class="sml-upload-field"><label>Description</label><textarea data-field="description" maxlength="5000" placeholder="Explain the setup, catalyst, targets, risks, or market context.">' + esc(draft.description) + '</textarea><small>The first two lines do most of the work for SEO, previews, and recommendations.</small></div>'
+          + '  <div class="sml-upload-field"><label>Description</label><textarea data-field="description" maxlength="5000" placeholder="Explain the setup, catalyst, targets, risks, or market context.">' + esc(draft.description) + '</textarea><small>Public videos need a title of 30+ characters and 150+ characters describing the topic.</small></div>'
           + '  <div class="sml-upload-grid-2">'
           + '    <div class="sml-upload-field"><label>Category</label><select data-field="category"><option' + (draft.category === 'Stock Market News' ? ' selected' : '') + '>Stock Market News</option><option' + (draft.category === 'Live Trading' ? ' selected' : '') + '>Live Trading</option><option' + (draft.category === 'Education' ? ' selected' : '') + '>Education</option><option' + (draft.category === 'Options' ? ' selected' : '') + '>Options</option><option' + (draft.category === 'Crypto' ? ' selected' : '') + '>Crypto</option><option' + (draft.category === 'AI Stocks' ? ' selected' : '') + '>AI Stocks</option></select></div>'
           + '    <div class="sml-upload-field"><label>Audience</label><select data-field="audience"><option' + (draft.audience === 'Not made for kids' ? ' selected' : '') + '>Not made for kids</option><option' + (draft.audience === 'Made for kids' ? ' selected' : '') + '>Made for kids</option></select></div>'
@@ -342,6 +348,7 @@
           + '  <div class="sml-upload-toggle-grid">'
           + '    <div class="sml-upload-toggle"><label><input type="checkbox" data-check="embeddingAllowed"' + (draft.embeddingAllowed ? ' checked' : '') + '> Allow embedding</label><p>Helps creators and sites reuse the watch page player cleanly.</p></div>'
           + '    <div class="sml-upload-toggle"><label><input type="checkbox" data-check="commentsAllowed"' + (draft.commentsAllowed ? ' checked' : '') + '> Allow comments</label><p>Comments help engagement and recommendation quality.</p></div>'
+		  + '    <div class="sml-upload-toggle"><label><input type="checkbox" data-check="archiveOptIn"' + (draft.archiveOptIn ? ' checked' : '') + '> Save replay and submit for indexing</label><p>Required to keep this video after 24 hours. Public videos also need a detailed title, description, and thumbnail before search indexing is allowed.</p></div>'
           + '  </div>'
           + '  <button type="button" class="sml-upload-review-publish" data-publish>Publish video</button>'
           + '</div>';
@@ -534,7 +541,8 @@
         video_mime: uploaded.videoUpload.mime || '',
         thumbnail_url: (uploaded.thumbUpload && uploaded.thumbUpload.url) || draft.thumbUrl || '',
         tags: outputs.tags || [],
-        hashtags: outputs.hashtags || []
+        hashtags: outputs.hashtags || [],
+		archive_opt_in: !!draft.archiveOptIn
       })
     }).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (payload) {
