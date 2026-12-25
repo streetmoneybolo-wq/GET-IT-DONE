@@ -18,3 +18,4 @@ mu-plugins/sml-search-provider-health.php -text
 mu-plugins/sml-sitemap-sample-health.php -text
 mu-plugins/sml-xhg-seo-fix.php -text
 plugins/sml-bing-research-hubs/sml-bing-research-hubs.php -text
+mu-plugins/sml-tsla-related-research.php -text
