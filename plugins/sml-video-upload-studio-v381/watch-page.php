@@ -119,29 +119,16 @@ if (!function_exists('sml_vus_card')) {
 }
 
 if (!function_exists('sml_vus_visible_videos')) {
-    /** Public + unlisted rows the current viewer is allowed to see, newest first. */
+    /** Only public, already-published videos may appear in a public recommendation rail. */
     function sml_vus_visible_videos($exclude_id = '') {
-        // A premiere whose start time has passed is written back to its real audience first, so it shows up here like any video.
         if (function_exists('sml_vus_settle_premieres')) { sml_vus_settle_premieres(); }
         $library = sml_video_upload_studio_library();
-        $viewer = get_current_user_id();
         $rows = array();
         foreach ($library as $id => $video) {
-            if (!is_array($video) || $id === $exclude_id) {
-                continue;
-            }
-            $visibility = $video['visibility'] ?? 'public';
-            // Drafts were listed for everyone; like private videos they are for their owner only.
-            if (in_array($visibility, array('private', 'draft'), true) && (int) ($video['author_id'] ?? 0) !== (int) $viewer) {
-                continue;
-            }
-            if (in_array($visibility, array('members', 'premium'), true)
-                && (!function_exists('sml_gl_user_has_content_access')
-                    || !sml_gl_user_has_content_access($viewer, (int) ($video['author_id'] ?? 0)))) {
-                continue;
-            }
-            if ($visibility === 'scheduled') {
-                continue;
+            if (!is_array($video) || $id === $exclude_id || ($video['visibility'] ?? '') !== 'public') { continue; }
+            if (!empty($video['schedule_at']) && function_exists('sml_vus_schedule_ts')) {
+                $scheduled = sml_vus_schedule_ts($video);
+                if (!$scheduled || $scheduled > time()) { continue; }
             }
             $rows[] = $video;
         }
