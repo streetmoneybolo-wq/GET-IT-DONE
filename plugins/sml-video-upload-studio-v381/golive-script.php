@@ -2117,7 +2117,7 @@ if (!function_exists('sml_gl_script')) {
       var active = index === draft.step;
       var cls = done ? 'cs-done' : (active ? 'cs-active' : '');
       var dot = done ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.6l4.6 4.6L19 7"/></svg>' : String(index + 1);
-      return '<button class="cs-step ' + cls + '" data-go="' + index + '"><span class="cs-step-dot">' + dot + '</span>'
+      return '<button class="cs-step ' + cls + '" aria-current="' + (active?'step':'false') + '" data-go="' + index + '"><span class="cs-step-dot">' + dot + '</span>'
         + '<span><b>' + esc(step.label) + '</b><small>' + esc(done ? 'Completed' : step.sub) + '</small></span></button>'
         + (index < STEPS.length - 1 ? '<span class="cs-step-line"></span>' : '');
     }).join('')
@@ -2605,7 +2605,20 @@ if (!function_exists('sml_gl_render_page')) {
         echo '<title>Go Live - Creator Studio - ' . esc_html(get_bloginfo('name')) . '</title>';
         echo '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>';
         echo '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">';
-        echo '<style>' . sml_cs_styles() . sml_gl_styles() . sml_vus_dashboard_styles() . '</style></head><body>';
+        echo '<style>' . sml_cs_styles() . sml_gl_styles() . sml_vus_dashboard_styles() . '
+@media(max-width:1200px){
+#gl-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:4px;padding:6px 10px}
+#gl-steps .cs-step-line,#gl-steps small{display:none}
+#gl-steps .cs-step{gap:6px;text-align:left;min-height:44px;min-width:0;white-space:normal}
+#gl-steps .cs-step b{display:block;font-size:12px;line-height:1.25;overflow-wrap:anywhere}
+#gl-steps .cs-step-dot{width:26px;height:26px;font-size:13px}
+#gl-steps .gl-adv-toggle{margin:0;min-height:44px;padding:0 8px}
+}
+@media(max-width:740px){
+#gl-steps{grid-template-columns:repeat(2,minmax(0,1fr)) minmax(58px,18%);gap:2px 5px;padding:4px 8px}
+#gl-steps .gl-adv-toggle{grid-column:3;grid-row:1/3;white-space:normal;height:auto;padding:6px 3px;line-height:1.25}
+}
+</style></head><body>';
 
         if (!is_user_logged_in()) {
             echo '<div class="cs-gate"><h1>Sign in to go live</h1><p>Live streaming runs inside your groups, so you need an account before you can start a broadcast.</p>';
