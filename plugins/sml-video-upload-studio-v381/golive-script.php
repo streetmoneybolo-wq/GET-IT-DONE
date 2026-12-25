@@ -46,15 +46,16 @@ if (!function_exists('sml_gl_script')) {
 
   var KEY = 'sml-go-live-draft-v1';
   var FRESH_AFTER_SCHEDULE_KEY = 'sml-go-live-fresh-after-schedule-v1';
+  var GROUP_KEY = 'sml-go-live-group-v1';
   var COMING = 'Coming soon - no backend for this yet';
 
   var STEPS = [
-    { label: 'Stream Setup', sub: 'Create your live stream' },
-    { label: 'Scene & Sources', sub: 'Configure your scenes' },
-    { label: 'Stream Settings', sub: 'Audio, video & quality' },
-    { label: 'Audience & Options', sub: 'Chat, polls & alerts' },
-    { label: 'Go Live', sub: 'Start streaming' }
+    { label: 'Name your stream', sub: 'Title and stock' },
+    { label: 'Connect your video', sub: 'Your streaming app' },
+    { label: 'Who can watch', sub: 'Audience, time, picture' },
+    { label: 'Check and go live', sub: 'Start streaming' }
   ];
+  var LAST = STEPS.length - 1;
 
   var AUDIENCES = [
     { key: 'public', label: 'Public', sub: 'Anyone can watch', icon: 'globe' },
@@ -82,7 +83,7 @@ if (!function_exists('sml_gl_script')) {
 
   function defaults() {
     return {
-      step: 0,
+      step: 0, wiz: 2, more: {}, advanced: false,
       title: '', description: '',
       category: 'Finance / Stock Market',
       contentType: 'Live Market Analysis',
@@ -104,11 +105,6 @@ if (!function_exists('sml_gl_script')) {
   }
 
   var draft = defaults();
-  /* Per-stream studio URL: /go-live/{handle}/{slug}-{id}. The server serves the normal Go Live page; this script reads the id from the path
-     and opens THAT stream in the studio. routeMode keeps such a stream out of the saved wizard draft. */
-  var routeMatch = window.location.pathname.match(/^\/go-live\/([A-Za-z0-9_-]+)\/([^\/]+?)\/?$/);
-  var routeId = routeMatch ? ((routeMatch[2].match(/(?:^|-)([A-Za-z0-9]{8,32})$/) || [])[1] || '') : '';
-  var routeMode = !!routeId, routeNotice = '';
   var stream = null;
   var recorder = null;
   var recordedChunks = [];
@@ -123,6 +119,7 @@ if (!function_exists('sml_gl_script')) {
   var lastMoversRefreshAt = 0;
   var audioCtx = null, analyser = null, meterRaf = null;
   var pollTimer = null;
+  var goBusy = false;   /* one Go Live request at a time: a second click while the first is on its way does nothing */
   var liveStats = { viewers: 0, startedAt: 0 };
   var moneySettings = cfg.monetizationSettings || null;
   var moneyCapabilities = { superchat: true, stickers: false, memberships: true, affiliate: true };
@@ -131,6 +128,25 @@ if (!function_exists('sml_gl_script')) {
   var creatorChat = { items: [], seen: {}, timer: null, busy: false, loaded: false };
 
   /* ---------------- utils ---------------- */
+
+  /* A message on the page instead of a browser alert box: it does not stop the page, it reads as part of the studio, and it clears itself. */
+  var sayTimer = null;
+  function say(message) {
+    var el = document.getElementById('gl-say');
+    if (!el) { el = document.createElement('div'); el.id = 'gl-say'; el.setAttribute('role', 'alert'); el.setAttribute('aria-live', 'assertive'); document.body.appendChild(el); }
+    el.textContent = String(message == null ? '' : message);
+    el.classList.add('gl-say-on');
+    window.clearTimeout(sayTimer);
+    sayTimer = window.setTimeout(function () { el.classList.remove('gl-say-on'); }, 7000);
+  }
+  function copyText(value, done) {
+    var ok = function () { if (done) { done(); } };
+    var old = function () {
+      try { var ta = document.createElement('textarea'); ta.value = value; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0'; document.body.appendChild(ta); ta.select(); var worked = document.execCommand('copy'); ta.remove(); if (worked) { ok(); } else { say('Copy did not work in this browser. Select the text in the box and copy it by hand.'); } }
+      catch (error) { say('Copy did not work in this browser. Select the text in the box and copy it by hand.'); }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(value).then(ok, old); } else { old(); }
+  }
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -291,26 +307,29 @@ if (!function_exists('sml_gl_script')) {
     var headers = { 'Accept': 'application/json' };
     if (options.json) { headers['Content-Type'] = 'application/json'; }
     if (cfg.nonce) { headers['X-WP-Nonce'] = cfg.nonce; }
+    var controller = new AbortController();
+    var timeout = setTimeout(function(){controller.abort();}, options.body ? 120000 : (options.method ? 30000 : 12000));
     return fetch(url, {
+      signal: controller.signal,
       method: options.method || 'GET',
       credentials: 'same-origin',
       cache: 'no-store',
       headers: headers,
       body: options.json ? JSON.stringify(options.json) : options.body
     }).then(function (response) {
-      return response.json().catch(function () { return {}; }).then(function (payload) {
+      return response.json().catch(function () { throw new Error('No confirmation received. Check the current status before retrying.'); }).then(function (payload) {
         if (!response.ok) {
-          var error = new Error(payload.message || 'Request failed.');
+          var error = new Error((payload && payload.message) || 'Request failed.');
           error.status = response.status;
           throw error;
         }
+        if (!payload || typeof payload !== 'object' || payload.ok===false || payload.success===false) throw new Error('Unexpected response. Check the current status.');
         return payload;
       });
-    });
+    }).finally(function(){clearTimeout(timeout);});
   }
 
   function save() {
-    if (routeMode) { return; }
     var copy = {};
     Object.keys(draft).forEach(function (k) {
       if (k === 'orbitCards') {
@@ -322,7 +341,7 @@ if (!function_exists('sml_gl_script')) {
     try {
       window.localStorage.setItem(KEY, JSON.stringify(copy));
       if (autosave) { autosave.textContent = 'Draft saved just now'; }
-    } catch (error) { /* storage blocked */ }
+    } catch(error){if(autosave)autosave.textContent='Draft could not be saved on this device';}
   }
 
   function clearSavedSetup() {
@@ -350,7 +369,7 @@ if (!function_exists('sml_gl_script')) {
     try {
       required = window.sessionStorage.getItem(FRESH_AFTER_SCHEDULE_KEY) === '1';
       if (required) { window.sessionStorage.removeItem(FRESH_AFTER_SCHEDULE_KEY); }
-    } catch (error) { /* storage blocked */ }
+    } catch(error){if(autosave)autosave.textContent='Draft could not be saved on this device';}
     if (!required) { return false; }
     resetNewStreamSetup();
     return true;
@@ -402,7 +421,7 @@ if (!function_exists('sml_gl_script')) {
       if (openAfter) { openMonetization(); }
       return payload;
     }).catch(function (error) {
-      if (openAfter) { window.alert('Could not load monetization settings: ' + error.message); }
+      if (openAfter) { say('Could not load monetization settings: ' + error.message); }
       return null;
     });
   }
@@ -841,10 +860,12 @@ if (!function_exists('sml_gl_script')) {
   }
 
   function restore() {
+    var legacySteps = false;
     try {
       var stored = JSON.parse(window.localStorage.getItem(KEY) || 'null');
       if (stored && typeof stored === 'object') {
         Object.keys(defaults()).forEach(function (k) { if (stored[k] !== undefined) { draft[k] = stored[k]; } });
+        legacySteps = stored.wiz !== 2;
       }
     } catch (error) { /* corrupt draft */ }
     // Drafts survive releases in the browser. Validate their shape before the
@@ -858,7 +879,15 @@ if (!function_exists('sml_gl_script')) {
     ].forEach(function (key) {
       if (typeof draft[key] !== 'string') { draft[key] = fallback[key]; }
     });
-    draft.step = Math.max(0, Math.min(4, Number.isFinite(Number(draft.step)) ? Math.floor(Number(draft.step)) : 0));
+    draft.step = Number.isFinite(Number(draft.step)) ? Math.floor(Number(draft.step)) : 0;
+    /* a draft saved by the five-step studio: Setup, Scene, Settings, Audience, Go Live become Name, Connect, Connect, Who, Go */
+    if (legacySteps) { draft.step = [0, 1, 1, 2, 3][Math.max(0, Math.min(4, draft.step))]; }
+    draft.step = Math.max(0, Math.min(LAST, draft.step));
+    draft.wiz = 2;
+    draft.more = (draft.more && typeof draft.more === 'object' && !Array.isArray(draft.more)) ? draft.more : {};
+    draft.advanced = !!draft.advanced;
+    if (['now', 'later'].indexOf(draft.schedule) < 0) { draft.schedule = 'now'; }
+    if (['camera', 'screen'].indexOf(draft.scene) < 0) { draft.scene = 'camera'; }
     draft.groupId = Number.isFinite(Number(draft.groupId)) ? Number(draft.groupId) : 0;
     draft.framerate = Number.isFinite(Number(draft.framerate)) ? Number(draft.framerate) : fallback.framerate;
     draft.related = Array.isArray(draft.related)
@@ -909,7 +938,13 @@ if (!function_exists('sml_gl_script')) {
     tick();
   }
 
+  var captureEpoch = 0;
+  window.addEventListener('pagehide', stopStream);
   function stopStream() {
+    captureEpoch++;
+    if(recorder && recorder.state!=='inactive')recorder.stop();
+    var preview=document.querySelector('[data-preview]');
+    if (preview) preview.srcObject=null;
     if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
     stopMeter();
   }
@@ -932,18 +967,28 @@ if (!function_exists('sml_gl_script')) {
 
   function startCapture() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      window.alert('This browser cannot access a camera.');
+      say('This browser cannot access a camera.');
       return Promise.resolve(null);
     }
     stopStream();
+    if (draft.scene==='screen' && !navigator.mediaDevices.getDisplayMedia) {
+      say('Screen sharing is unavailable here. Choose a camera or use a supported desktop browser.');
+      return Promise.resolve(null);
+    }
+    var epoch=captureEpoch;
     var request = draft.scene === 'screen'
       ? navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
       : navigator.mediaDevices.getUserMedia(constraints());
 
     return request.then(function (media) {
+      if(epoch!==captureEpoch){media.getTracks().forEach(function(track){track.stop();});return [];}
       stream = media;
-      return navigator.mediaDevices.enumerateDevices();
+      media.getVideoTracks().forEach(function(track){
+        track.addEventListener('ended',function(){ if(stream===media){stopStream();render();} },{once:true});
+      });
+      return navigator.mediaDevices.enumerateDevices().catch(function(){return [];});
     }).then(function (list) {
+      if(epoch!==captureEpoch || !stream)return null;
       devices.video = list.filter(function (d) { return d.kind === 'videoinput'; });
       devices.audio = list.filter(function (d) { return d.kind === 'audioinput'; });
       var track = stream.getVideoTracks()[0];
@@ -952,7 +997,9 @@ if (!function_exists('sml_gl_script')) {
       attachMeter();
       return stream;
     }).catch(function (error) {
-      window.alert('Camera or microphone unavailable: ' + error.message);
+      if(epoch!==captureEpoch)return null;
+      stopStream();
+      say('Camera or microphone unavailable: ' + error.message);
       render();
       return null;
     });
@@ -996,7 +1043,9 @@ if (!function_exists('sml_gl_script')) {
   function healthScore() {
     var t = trackInfo();
     var n = netInfo();
-    var checks = [!!(t && t.videoOk), !!(t && t.audioOk), !!n.ok, !!stream];
+    /* what a viewer depends on: the connection and the streaming app. The camera test counts only while it is running. */
+    var checks = [n.ok !== false, appLive()];
+    if (stream) { checks.push(!!(t && t.videoOk), !!(t && t.audioOk)); }
     return Math.round((checks.filter(Boolean).length / checks.length) * 100);
   }
 
@@ -1004,52 +1053,71 @@ if (!function_exists('sml_gl_script')) {
 
   function loadGroups() {
     api(cfg.groupsEndpoint + '?mine=1').then(function (payload) {
-      var rows = [].concat(payload.mine || [], payload.trending || [], payload.groups || []);
+      var rows = [].concat(payload.mine || [], payload.trending || [], payload['new'] || [], payload.groups || []);
       var seen = {};
       groups = rows.filter(function (g) {
         if (!g || !g.id || seen[g.id]) { return false; }
         seen[g.id] = 1;
         return true;
       });
-      /* A host group is optional (owner call 2026-09-19), so 0 now MEANS "no group" and must never be
-         overwritten. This used to auto-pick groups[0] — and since the list is mine + trending, a creator with
-         no groups of their own was silently put into a trending group they had not joined, and Go Live then
-         failed with "You must be a member of this group". */
+      /* THE DEFAULT GROUP. The list is what the site's discover feed returns (trending and new groups), not the creator's own
+         memberships, and the first one used to be selected for everyone: a creator who had never joined it then got "You must be
+         a member of this group" on Go Live. Now only a group the creator OWNS is ever chosen for them; their last choice is kept
+         across streams; and choosing no group is a choice that stays. */
+      var mineFirst = function (g) { return Number(g.owner_id) === Number(cfg.userId) ? 0 : 1; };
+      groups.sort(function (a, b) { return mineFirst(a) - mineFirst(b); });
+      var remembered = null;
+      try { remembered = window.localStorage.getItem(GROUP_KEY); } catch (error) { /* storage blocked */ }
+      if (!draft.live && !Number(draft.groupId)) {
+        if (remembered === null) { var own = groups.filter(function (g) { return mineFirst(g) === 0; })[0]; if (own) { draft.groupId = Number(own.id); } }
+        else if (Number(remembered) > 0) { draft.groupId = Number(remembered); }
+      }
+      var chosen = groups.filter(function (g) { return Number(g.id) === Number(draft.groupId); })[0];
+      if (chosen) { draft.groupName = chosen.name; draft.groupNameFor = Number(chosen.id); }
       render();
     }).catch(function () { /* groups optional until Go Live */ });
   }
 
-  function loadMovers() {
-    api(cfg.trendingEndpoint).then(function (payload) {
-      var rows = payload.tickers || payload.trending || payload.results || payload;
-      if (!Array.isArray(rows)) { return; }
-      movers = rows.slice(0, 4).map(function (row) {
-        return { symbol: String(row.symbol || row.ticker || '').toUpperCase(), pct: null };
-      }).filter(function (row) { return row.symbol; });
-      movers.forEach(function (mover) {
-        api(cfg.chartEndpoint + '/' + encodeURIComponent(mover.symbol) + '?range=1Y&interval=1d')
-          .then(function (payload) {
-            var bars = ((payload.data || payload).bars) || [];
-            if (bars.length < 2) { return; }
-            var last = bars[bars.length - 1].close;
-            var prev = bars[bars.length - 2].close;
-            mover.pct = prev ? ((last - prev) / prev) * 100 : 0;
-            paintMovers();
-          }).catch(function () {});
-      });
-      paintMovers();
-    }).catch(function () { /* movers optional */ });
+  var chartsPending=new Map(),moverRead=null,verifiedNames=new Map();
+  function dailyBars(symbol){
+    if(chartsPending.has(symbol))return chartsPending.get(symbol);
+    var read=api(cfg.chartEndpoint+'/'+encodeURIComponent(symbol)+'?range=1Y&interval=1d')
+      .then(function(payload){
+        var rows=(payload.data||payload).bars;
+        if(!Array.isArray(rows)||rows.length<2)throw Error('Missing bars');
+        var values=rows.slice(-40).map(function(bar){return Number(bar && bar.close);});
+        if(!values.slice(-2).every(function(n){return n>0 && Number.isFinite(n);}))throw Error('Missing close');
+        return values.filter(function(n){return n>0 && Number.isFinite(n);});
+      }).finally(function(){chartsPending.delete(symbol);});
+    chartsPending.set(symbol,read);return read;
+  }
+  function loadMovers(){
+    if(moverRead)return moverRead;
+    moverRead=api(cfg.trendingEndpoint).then(function(payload){
+      var rows=payload.tickers||payload.trending||payload.results||payload;
+      if(!Array.isArray(rows))return;
+      var names=Array.from(new Set(rows.map(function(r){return String(r && (r.symbol||r.ticker)||'').toUpperCase();}).filter(Boolean))).slice(0,4);
+      var batch=names.map(function(symbol){return {symbol:symbol,pct:null};});
+      movers=batch;paintMovers();
+      return Promise.all(batch.map(function(m){
+        return dailyBars(m.symbol).then(function(series){
+          var prev=series[series.length-2];
+          m.pct=(series[series.length-1]-prev)/prev*100;
+          if(!paintMovers.scheduled)paintMovers.scheduled=requestAnimationFrame(function(){paintMovers.scheduled=null;paintMovers();});
+        }).catch(function(){});
+      }));
+    }).catch(function(){}).finally(function(){moverRead=null;});
+    return moverRead;
   }
 
+  var quoteEpoch=0;
   function loadQuote(symbol) {
-    if (!symbol) { quote = null; render(); return; }
-    api(cfg.chartEndpoint + '/' + encodeURIComponent(symbol) + '?range=1Y&interval=1d')
-      .then(function (payload) {
-        var bars = ((payload.data || payload).bars) || [];
-        if (bars.length < 2) { throw new Error('no bars'); }
-        var series = bars.slice(-40).map(function (b) { return b.close; });
-        var last = bars[bars.length - 1].close;
-        var prev = bars[bars.length - 2].close;
+    var seq=++quoteEpoch;
+    if(quote && quote.symbol!==symbol){quote=null;paintQuote();}
+    if (!symbol) { quote=null;paintQuote();return; }
+    var update=dailyBars(symbol).then(function(series){
+        if(seq!==quoteEpoch || symbol!==draft.ticker)return;
+        var last=series[series.length-1],prev=series[series.length-2];
         quote = {
           symbol: symbol,
           price: last,
@@ -1059,14 +1127,21 @@ if (!function_exists('sml_gl_script')) {
         };
         paintQuote();
       })
-      .catch(function () { quote = null; paintQuote(); });
+      .catch(function () { if(seq===quoteEpoch && symbol===draft.ticker){
+        if(quote && quote.symbol===symbol)quote.delayed=true;
+        paintQuote();
+      } });
 
+    var known=verifiedNames.get(symbol);
+    if(known && Date.now()<known.until && draft.tickerName===known.name)return update;
     api(cfg.searchEndpoint + '?q=' + encodeURIComponent(symbol))
       .then(function (payload) {
+        if(seq!==quoteEpoch || symbol!==draft.ticker)return;
         var rows = payload.results || payload.tickers || payload || [];
         if (!Array.isArray(rows)) { return; }
         var hit = rows.filter(function (r) { return String(r.symbol || r.ticker || '').toUpperCase() === symbol; })[0];
         draft.tickerName = (hit && (hit.name || hit.company || hit.company_name)) || '';
+        if(draft.tickerName)verifiedNames.set(symbol,{name:draft.tickerName,until:Date.now()+900000});
         save();
         var box = document.querySelector('[data-ticker-name]');
         if (box) {
@@ -1089,9 +1164,16 @@ if (!function_exists('sml_gl_script')) {
     return '/live/' + (handle ? '?room=' + encodeURIComponent(handle) : '');
   }
 
+  /* A scheduled stream owns its own chat room (stream-<id>): the same room its Watch Page uses. The studio used to
+     read and write the handle room, so the creator and the viewers of a scheduled stream were in two different chats. */
+  function watchChatRoom() {
+    var own = (draft.live && draft.live.chat_room) ? String(draft.live.chat_room).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 60) : '';
+    return own || watchChatHandle();
+  }
+
   function watchChatUrl() {
-    var handle = watchChatHandle();
-    return handle ? '/wp-json/sml-live-chat/v1/room/' + encodeURIComponent(handle) + '/messages' : '';
+    var room = watchChatRoom();
+    return room ? '/wp-json/sml-live-chat/v1/room/' + encodeURIComponent(room) + '/messages' : '';
   }
 
   function creatorChatTime(value) {
@@ -1122,24 +1204,34 @@ if (!function_exists('sml_gl_script')) {
     if (!feed || !empty) { return; }
     var items = creatorChat.items.slice(-40);
     empty.style.display = items.length ? 'none' : '';
-    feed.innerHTML = items.map(function (m) {
+    var pinned = !feed.children.length || feed.scrollHeight-feed.scrollTop-feed.clientHeight<42;
+    var previousTop=feed.scrollTop;
+    var html = items.map(function (m) {
       var avatar = m.avatar && /^https:\/\//i.test(m.avatar)
         ? '<img src="' + esc(m.avatar) + '" alt="" style="width:24px;height:24px;border-radius:50%;object-fit:cover">'
         : '<span style="width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#17314c;color:#9ce7c0;font-size:10px;font-weight:800">' + esc(m.name.slice(0, 2).toUpperCase()) + '</span>';
       return '<article style="display:grid;grid-template-columns:24px minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid rgba(151,175,200,.10)">'
         + avatar + '<div style="min-width:0"><div style="display:flex;gap:7px;align-items:baseline"><b style="font-size:12px;color:#e6edf5">' + esc(m.name) + '</b><small style="font-size:10px;color:#7e92a8">' + esc(creatorChatTime(m.created)) + '</small></div>'
-        + '<p style="margin:2px 0 0;color:#c6d2df;font-size:12.5px;line-height:1.4;overflow-wrap:anywhere">' + glcEmo(esc(m.message)) + '</p></div></article>';
+        + '<p style="margin:2px 0 0;color:#c6d2df;font-size:12.5px;line-height:1.4;overflow-wrap:anywhere">' + esc(m.message) + '</p></div></article>';
     }).join('');
-    feed.scrollTop = feed.scrollHeight;
+    if(feed._lastChatHtml===html)return;
+    feed._lastChatHtml=html;
+    feed.innerHTML=html;
+    feed.scrollTop=pinned ? feed.scrollHeight : previousTop;
   }
 
   function pollCreatorChat() {
     var url = watchChatUrl();
-    if (!url || document.hidden || creatorChat.busy) { return Promise.resolve(); }
+    if (!url || document.hidden || Date.now()<(creatorChat.retryAt||0)) return Promise.resolve();
+    if(creatorChat.busy){creatorChat.again=true; return Promise.resolve();}
+    var seq=creatorChat.epoch||0;
     creatorChat.busy = true;
     return api(url + '?limit=50')
       .then(function (payload) {
-        var list = (payload && (payload.messages || payload.items)) || [];
+        if(seq!==(creatorChat.epoch||0) || url!==watchChatUrl())return;
+        var list = payload.messages || payload.items;
+        if(!Array.isArray(list))throw Error('No chat response');
+        creatorChat.retryAt=0; creatorChat.failures=0;
         creatorChat.items = [];
         creatorChat.seen = {};
         list.forEach(function (raw) {
@@ -1151,8 +1243,13 @@ if (!function_exists('sml_gl_script')) {
         creatorChat.loaded = true;
         renderCreatorChat();
       })
-      .catch(function () { /* a temporary chat request failure must not end the broadcast */ })
-      .then(function () { creatorChat.busy = false; });
+      .catch(function (e) {
+        creatorChat.failures=(creatorChat.failures||0)+1;
+        creatorChat.retryAt=Date.now()+(e.status===429?60000:Math.min(30000,2500*Math.pow(2,creatorChat.failures)));
+      }).finally(function(){
+        creatorChat.busy=false;
+        if(creatorChat.again && creatorChat.timer){creatorChat.again=false;pollCreatorChat();}
+      });
   }
 
   function startCreatorChat() {
@@ -1163,25 +1260,26 @@ if (!function_exists('sml_gl_script')) {
   }
 
   function stopCreatorChat() {
+    creatorChat.epoch=(creatorChat.epoch||0)+1;
+    creatorChat.again=false; creatorChat.retryAt=0; creatorChat.items=[];creatorChat.loaded=false;
     if (creatorChat.timer) { window.clearInterval(creatorChat.timer); creatorChat.timer = null; }
-    stopInsights();   /* every place that closes the live room also closes its analytics feed */
   }
 
   function sendCreatorChat() {
     var input = document.querySelector('[data-creator-chat-input]');
     var url = watchChatUrl();
     var body = input ? input.value.trim() : '';
-    if (!url || !body || creatorChat.busy) { return; }
-    creatorChat.busy = true;
+    if (!url || !body || creatorChat.sending) return;
+    creatorChat.sending=true;
     var button = document.querySelector('[data-send-creator-chat]');
     if (button) { button.disabled = true; button.textContent = 'Sending…'; }
     /* `body` is the canonical server field. The Watch Page accepts message/text
        for compatibility, but the dashboard writes the native shape directly. */
     api(url, { method: 'POST', json: { body: body } })
-      .then(function () { if (input) { input.value = ''; } return pollCreatorChat(); })
-      .catch(function (error) { window.alert(error.message || 'Chat message could not be sent.'); })
+      .then(function () { if (input && input.value.trim()===body && url===watchChatUrl()) input.value=''; pollCreatorChat(); })
+      .catch(function (error) { say(error.message || 'Chat message could not be sent.'); })
       .then(function () {
-        creatorChat.busy = false;
+        creatorChat.sending = false;
         if (button) { button.disabled = false; button.textContent = 'Send'; }
       });
   }
@@ -1191,15 +1289,15 @@ if (!function_exists('sml_gl_script')) {
     if (!handle) {
       return '<section class="cs-card" style="margin-top:18px"><h3>Shared Watch Page Chat</h3><p class="cs-sub">Set a public profile handle before opening a live chat room.</p></section>';
     }
-    return '<section class="cs-card" id="gl-live-chat" style="border-color:rgba(43,108,255,.35)"><div class="cs-head-row"><div><h3 style="margin-bottom:5px">Live Chat</h3><p class="cs-sub">Messages here and on your Watch Page are one live conversation.</p></div><a class="gl-btn-line" style="text-decoration:none;white-space:nowrap" target="_blank" rel="noopener" href="' + esc(watchPageUrl()) + '">Open Watch Page ↗</a></div>'
-      + '<div data-creator-chat-feed style="height:min(50vh,440px);overflow:auto;margin-top:10px"></div><div data-creator-chat-empty style="padding:18px 0;color:#7e92a8;font-size:12.5px">Chat is open. Your viewers can start the conversation now.</div>'
+    return '<section class="cs-card" style="margin-top:18px"><div class="cs-head-row"><div><h3 style="margin-bottom:5px">Shared Watch Page Chat</h3><p class="cs-sub">Messages here and on your Watch Page are one live conversation.</p></div><a class="gl-btn-line" style="text-decoration:none;white-space:nowrap" target="_blank" rel="noopener" href="' + esc(watchPageUrl()) + '">Open Watch Page ↗</a></div>'
+      + '<div data-creator-chat-feed style="max-height:260px;overflow:auto;margin-top:10px"></div><div data-creator-chat-empty style="padding:18px 0;color:#7e92a8;font-size:12.5px">Chat is open. Your viewers can start the conversation now.</div>'
       + '<div style="display:flex;gap:9px;margin-top:12px"><input data-creator-chat-input class="cs-input" maxlength="500" autocomplete="off" placeholder="Reply to viewers…"><button type="button" class="cs-btn cs-btn-primary" data-send-creator-chat>Send</button></div></section>';
   }
 
   function refreshPreviewMarketData() {
     // Do not spend market-data requests while the tab is not visible, and do
     // not refresh the setup preview once a room is already live.
-    if (document.hidden || (draft.step === 4 && draft.live)) { return; }
+    if (document.hidden || (draft.step === LAST && draft.live)) { return; }
 
     // These functions only update their own data containers.  In particular,
     // this routine must not call render(), middleMarkup(), or bindVideo().
@@ -1238,7 +1336,7 @@ if (!function_exists('sml_gl_script')) {
     host.innerHTML = '<b>' + esc(quote.symbol) + '</b>'
       + '<div class="gl-price">$' + money(quote.price) + '</div>'
       + '<div class="gl-chg' + (quote.change < 0 ? ' gl-down' : '') + '">' + (quote.change >= 0 ? '+' : '') + money(quote.change) + ' (' + (quote.change >= 0 ? '+' : '') + quote.pct.toFixed(2) + '%)</div>'
-      + '<div class="gl-session"><i></i>' + esc(marketSession()) + '</div>'
+      + '<div class="gl-session"><i></i>' + (quote.delayed?'Delayed · last daily bar':'Latest daily bar') + '</div>'
       + spark(quote.series, 220, 44);
   }
 
@@ -1275,31 +1373,30 @@ if (!function_exists('sml_gl_script')) {
     var quality = value >= 75 ? 'Excellent' : (value >= 40 ? 'Fair' : 'Not ready');
     var qcls = value >= 75 ? '' : (value >= 40 ? ' gl-warn' : ' gl-bad');
 
-    var html = '<section class="cs-card"><div class="cs-head-row" style="margin-bottom:14px"><h3>Studio Preview</h3>'
+    var html = '<section class="cs-card gl-m-preview"><div class="cs-head-row" style="margin-bottom:14px"><h3>Camera and microphone test</h3>'
       + '<span class="gl-badge-q' + qcls + '">' + icon('checkCircle', 15) + esc(quality) + icon('signal', 15) + '</span></div>'
       + '<div class="gl-media"><video data-preview playsinline muted autoplay></video>'
-      + (stream ? '' : '<div class="gl-media-empty">' + icon('cam', 30) + '<div>Camera preview is off.<br>Start the preview to check your shot before going live.</div>'
-        + '<button class="cs-btn cs-btn-primary" data-action="start-preview" style="height:40px">Start camera preview</button></div>')
+      + (stream ? '' : '<div class="gl-media-empty">' + icon('cam', 30) + '<div>This checks your camera and microphone on this computer.<br>Viewers do not see this test. Your streaming app sends the video.</div>'
+        + '<button class="cs-btn cs-btn-primary" data-action="start-preview" style="height:40px">Start the camera test</button></div>')
       + '<div class="gl-quote" data-quote style="display:none"></div>'
       + overlayPreviewMarkup(false) + '</div>'
+      + (stream ? '<button class="gl-btn-line" data-action="stop-preview">Stop preview &amp; release mic</button>' : '')
       + '<div class="gl-movers" data-movers></div></section>';
 
-    if (draft.live && draft.live.status !== 'ended') { html += creatorChatMarkup() + miniQaMarkup(); }
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:14px">Stream Health</h3><div class="gl-health"><div>'
+    html += '<section class="cs-card gl-m-health"><h3 style="margin-bottom:14px">Stream Health</h3><div class="gl-health"><div>'
       + healthRow('Video', t && t.videoOk, t && t.video ? t.video : 'No camera', 'cam')
       + healthRow('Audio', t && t.audioOk, t && t.audioOk ? (t.audioLabel || 'Good') : 'No microphone', 'mic')
       + healthRow('Internet', n.ok, n.label, 'signal', n.warn)
-      + healthRow('Encoder', !!stream, stream ? 'Ready' : 'Waiting', 'settings')
+      + healthRow('Streaming app', appLive(), appLive() ? 'Connected' : 'Waiting', 'settings', false, 'app')
       + '<div class="gl-meter"><i data-meter></i></div></div>'
       + '<div class="gl-gauge"><svg viewBox="0 0 84 84" style="width:84px;height:84px;margin:0 auto">'
       + '<circle cx="42" cy="42" r="34" fill="none" stroke="#1b2634" stroke-width="7"/>'
       + '<circle cx="42" cy="42" r="34" fill="none" stroke="' + color + '" stroke-width="7" stroke-linecap="round" stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + (c * (1 - value / 100)).toFixed(1) + '" transform="rotate(-90 42 42)"/>'
       + '<text x="42" y="40" text-anchor="middle" fill="#e6edf5" font-size="18" font-weight="800">' + value + '%</text>'
       + '<text x="42" y="55" text-anchor="middle" fill="' + color + '" font-size="10" font-weight="700">' + esc(quality) + '</text></svg>'
-      + '<small>' + esc(value >= 75 ? 'You are all set to go live!' : 'Start the preview and check your devices.') + '</small></div></div></section>';
+      + '<small>' + esc(appLive() ? 'Your video is reaching us.' : 'Press Start Streaming in your app.') + '</small></div></div></section>';
 
-    html += '<section class="cs-card"><h3 style="margin-bottom:14px">Quick Tools</h3><div class="gl-tools">'
+    html += '<section class="cs-card gl-m-tools"><h3 style="margin-bottom:14px">Quick Tools</h3><div class="gl-tools">'
       + tool('test', 'Test Stream', stream ? 'Preview running' : 'Run a test', 'test', false)
       + tool('record', recorder ? 'Stop Recording' : 'Start Recording', recorder ? 'Recording locally' : 'Record locally', 'rec', !stream, !!recorder)
       // The RTMP details live in Stream Settings.  This used to be a permanent
@@ -1311,14 +1408,14 @@ if (!function_exists('sml_gl_script')) {
       + tool('chat', 'Live Chat Overlay', overlaySettings.enabled ? 'Shown on stream' : 'Configure on-screen chat', 'chat', false, overlaySettings.enabled)
       + '</div></section>';
 
-    html += '<div class="cs-tip">' + icon('star', 18) + '<div><b>Pro Tip:</b> Running a test preview helps ensure everything looks and sounds perfect for your audience.</div></div>';
+    html += '<div class="cs-tip gl-m-tip">' + icon('star', 18) + '<div><b>Pro Tip:</b> Running a test preview helps ensure everything looks and sounds perfect for your audience.</div></div>';
     return html;
   }
 
-  function healthRow(label, ok, value, ico, warn) {
+  function healthRow(label, ok, value, ico, warn, tag) {
     var cls = ok ? '' : (warn ? ' gl-warn' : ' gl-off');
     var mark = ok ? icon('checkCircle', 16) : icon('clock', 16);
-    return '<div class="gl-health-row"><i class="' + cls.trim() + '">' + mark + '</i><span>' + esc(label) + '</span>'
+    return '<div class="gl-health-row"' + (tag ? ' data-' + tag : '') + '><i class="' + cls.trim() + '">' + mark + '</i><span>' + esc(label) + '</span>'
       + '<b class="' + (ok ? '' : (warn ? 'gl-warn' : 'gl-muted')) + '">' + esc(value) + '</b></div>';
   }
 
@@ -1331,7 +1428,7 @@ if (!function_exists('sml_gl_script')) {
   /* ---------------- right rail ---------------- */
 
   function railMarkup() {
-    var html = '<section class="cs-card"><h3 style="margin-bottom:8px">Audience</h3>'
+    var html = '<section class="cs-card gl-r-aud"><h3 style="margin-bottom:8px">Audience</h3>'
       + AUDIENCES.map(function (a) {
         var on = draft.audience === a.key;
         return '<button class="gl-choice' + (on ? ' gl-on' : '') + '" data-audience="' + a.key + '">'
@@ -1339,7 +1436,7 @@ if (!function_exists('sml_gl_script')) {
           + '<span><b>' + esc(a.label) + '</b><small>' + esc(a.sub) + '</small></span><span class="gl-dot"></span></button>';
       }).join('') + '</section>';
 
-    html += '<section class="cs-card"><h3 style="margin-bottom:8px">Engagement Tools</h3>'
+    html += '<div class="gl-r-head"><b>Optional extras</b><span>You can skip all of these.</span></div><section class="cs-card gl-r-eng"><h3 style="margin-bottom:8px">Engagement Tools</h3>'
       + ENGAGEMENT.map(function (e) {
         var on = !!draft.engagement[e.key];
         return '<button class="gl-switchrow" data-engagement="' + e.key + '">' + icon(e.icon, 17)
@@ -1348,7 +1445,7 @@ if (!function_exists('sml_gl_script')) {
       + '<button class="gl-btn-line" style="margin-top:12px" data-engage-toggle>Customize Tools</button>'
       + '<div id="ge-root"></div></section>';
 
-    html += '<section class="cs-card"><h3 style="margin-bottom:8px">Monetization</h3>'
+    html += '<section class="cs-card gl-r-money"><h3 style="margin-bottom:8px">Monetization</h3>'
       + MONETIZATION.map(function (m) {
         var available = moneyCapabilities[m.key] !== false;
         var on = available && moneyEnabled(m.key);
@@ -1362,9 +1459,11 @@ if (!function_exists('sml_gl_script')) {
       + esc(cfg.monetizationUrl || '?monetization=1#manage-monetization') + '" data-manage-monetization>'
       + icon('settings', 16) + 'Manage Monetization</a></section>';
 
-    var last = draft.step >= 4;
-    html += '<button class="cs-btn ' + (last ? 'cs-btn-gold' : 'cs-btn-primary') + ' cs-btn-wide" data-' + (last ? 'golive' : 'next') + '>'
-      + (last ? 'Go Live Now ' + icon('rocket', 18) : 'Continue to ' + esc(STEPS[Math.min(4, draft.step + 1)].label) + icon('arrow', 18)) + '</button>';
+    var last = draft.step >= LAST;
+    if (!draft.live) {
+      html += '<button class="cs-btn ' + (last ? 'cs-btn-gold' : 'cs-btn-primary') + ' cs-btn-wide gl-r-next" data-' + (last ? 'golive' : 'next') + (last && goBusy ? ' disabled' : '') + '>'
+        + (last ? (draft.schedule === 'later' ? 'Schedule and open chat ' : 'Go Live Now ') + icon('rocket', 18) : 'Next: ' + esc(STEPS[Math.min(LAST, draft.step + 1)].label) + icon('arrow', 18)) + '</button>';
+    }
     return html;
   }
 
@@ -1393,14 +1492,43 @@ if (!function_exists('sml_gl_script')) {
       + '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap"><small style="color:#7e92a8">Maximum 3 images. HTTPS links only. Existing stream settings remain unchanged.</small><button type="button" class="gl-btn-line" data-action="save-orbit">Save orbit setup</button></div></section>';
   }
 
-  function stepSetup() {
-    var html = '<section class="cs-card"><div class="cs-head-row"><h3>Stream Title &amp; Info</h3>'
-      + '<button class="cs-edit" disabled title="' + COMING + '">' + icon('wand', 14) + 'AI Assist</button></div>'
-      + '<div class="cs-field"><label>Stream Title <span class="gl-req">*</span><span class="cs-count">' + draft.title.length + '/100</span></label>'
-      + '<input class="cs-input" data-field="title" maxlength="100" value="' + esc(draft.title) + '" placeholder="Pre-Market Breakdown: NVDA Key Levels, News &amp; What to Watch"></div>'
-      + '<div class="cs-field"><label>Description</label>'
-      + '<textarea class="cs-area" data-field="description" maxlength="5000" placeholder="Join me for a pre-market analysis, key support &amp; resistance levels, options activity, and the biggest catalysts to watch today.">' + esc(draft.description) + '</textarea>'
-      + '<div class="cs-hint" style="text-align:right">' + draft.description.length + '/5000</div></div>'
+  /* ================= STEP BY STEP (owner, 2026-11-15) =================
+     The owner asked for Go Live to be steps a beginner can follow, not everything on one page. Four steps, one job each:
+       0 Name your stream      the title and the stock
+       1 Connect your video    the two things to paste into the streaming app, and a live check that we can see it
+       2 Who can watch         audience, time, picture; optional extras beside it
+       3 Check and go live     a checklist with a Fix button on every missing item, then one button
+     Only the current step is on screen (the preview, tools and side rail appear on the step that uses them). SHOW ALL TOOLS puts
+     every panel back at once for a creator who wants the old console. Each card below is the same control as before; only where
+     it sits changed. WHAT IS TRUE AND NOW SAID: the camera on this page is a test on this computer. Video reaches viewers from a
+     streaming app (OBS) through the Server and Stream Key, so that is the step the wizard walks through, and going live no longer
+     asks for a browser camera or a host group (the server made the group optional on 2026-09-19; the studio still demanded it). */
+
+  var wizNote = '';
+  function stepHead(index, text) {
+    return '<div class="gl-wiz-head"><span>Step ' + (index + 1) + ' of ' + STEPS.length + '</span><h2>' + esc(STEPS[index].label) + '</h2><p>' + text + '</p>'
+      + (wizNote ? '<div class="cs-warn-box gl-wiz-note" role="alert">' + icon('help', 18) + '<div>' + esc(wizNote) + '</div></div>' : '') + '</div>';
+  }
+  function moreOpen(key) { return !!(draft.more && draft.more[key]); }
+  function moreButton(key, label) {
+    return '<button type="button" class="gl-more-btn" data-more="' + key + '" aria-expanded="' + moreOpen(key) + '">' + esc(label) + '<i>' + (moreOpen(key) ? '&minus;' : '+') + '</i></button>';
+  }
+
+  function cardTitle() {
+    return '<section class="cs-card"><div class="cs-field"><label>Stream title <span class="gl-req">*</span><span class="cs-count">' + draft.title.length + '/100</span></label>'
+      + '<input class="cs-input" data-field="title" maxlength="100" value="' + esc(draft.title) + '" placeholder="Pre-Market Breakdown: NVDA Key Levels, News &amp; What to Watch">'
+      + '<div class="cs-hint">This is the headline people see before they click.</div></div>'
+      + '<div class="cs-field" style="margin-bottom:0"><label>Main stock <span style="font-weight:400;color:#8798ac">(optional)</span></label>'
+      + '<div class="gl-ticker-row">'
+      + '<input class="cs-input" data-field="ticker" value="' + esc(draft.ticker) + '" placeholder="NVDA" style="text-transform:uppercase">'
+      + '<div class="gl-resolved" data-ticker-name><span>' + esc(draft.tickerName || (draft.ticker ? 'Looking up...' : 'Type a ticker symbol')) + '</span>'
+      + (draft.tickerName ? '<span class="gl-verified" style="margin-left:auto">' + icon('check', 14) + 'Verified</span>' : '') + '</div>'
+      + '<button class="cs-edit" style="height:44px" data-action="refresh-ticker">Refresh</button></div>'
+      + '<div class="cs-hint">Shows the live price on your stream and helps people find it.</div></div></section>';
+  }
+  function cardSetupMore() {
+    return '<section class="cs-card"><div class="cs-field"><label>Description</label>'
+      + '<textarea class="cs-area" data-field="description" maxlength="5000" placeholder="Join me for a pre-market analysis, key support &amp; resistance levels, options activity, and the biggest catalysts to watch today.">' + esc(draft.description) + '</textarea></div>'
       + '<div class="cs-row">'
       + '<div class="cs-field"><label>Category</label><select class="cs-select" data-field="category">'
       + ['Finance / Stock Market', 'Education', 'News & Politics', 'Entertainment'].map(function (o) {
@@ -1409,91 +1537,176 @@ if (!function_exists('sml_gl_script')) {
       + '<div class="cs-field"><label>Content Type</label><select class="cs-select" data-field="contentType">'
       + ['Live Market Analysis', 'Trade Alerts', 'Q&A Session', 'Education Session', 'Market Recap'].map(function (o) {
         return '<option' + (draft.contentType === o ? ' selected' : '') + '>' + esc(o) + '</option>';
-      }).join('') + '</select></div>'
-      + '</div></section>';
-
-    html += '<section class="cs-card"><h3>Primary Ticker <span style="font-weight:400;font-size:12.5px;color:#8798ac">(Helps us display live data &amp; categorize your stream)</span></h3>'
-      + '<div class="gl-ticker-row" style="margin-top:14px">'
-      + '<input class="cs-input" data-field="ticker" value="' + esc(draft.ticker) + '" placeholder="NVDA" style="text-transform:uppercase">'
-      + '<div class="gl-resolved" data-ticker-name><span>' + esc(draft.tickerName || (draft.ticker ? 'Looking up...' : 'Enter a ticker symbol')) + '</span>'
-      + (draft.tickerName ? '<span class="gl-verified" style="margin-left:auto">' + icon('check', 14) + 'Verified</span>' : '') + '</div>'
-      + '<button class="cs-edit" style="height:44px" data-action="refresh-ticker">Refresh</button></div>'
-      + '<div class="cs-field" style="margin-top:16px"><label>Related Tickers (optional, up to 4)</label>'
+      }).join('') + '</select></div></div>'
+      + '<div class="cs-field" style="margin-bottom:0"><label>Related tickers (up to 4)</label>'
       + '<div class="cs-tags" data-tags="related">'
       + draft.related.map(function (t, i) { return '<span class="cs-tag">' + esc(t) + '<button data-remove-related="' + i + '">&times;</button></span>'; }).join('')
-      + '<input data-tag-input="related" placeholder="AMD" style="text-transform:uppercase"></div></div></section>';
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:14px">Stream Thumbnail</h3><div class="gl-thumb-row">'
-      + '<div class="gl-thumb-art">' + (draft.thumbUrl ? '<img src="' + esc(draft.thumbUrl) + '" alt="">' : 'No thumbnail yet') + '</div>'
-      + '<div class="gl-thumb-side"><p>Recommended size: 1280x720 (16:9)<br>Max file size: 50MB &middot; animated GIFs keep moving</p>'
-      + '<button class="gl-btn-line" data-action="pick-thumb">' + icon('upload', 17) + 'Upload Thumbnail</button>'
-      + '<button class="gl-btn-line" data-action="grab-frame"' + (stream ? '' : ' disabled title="Start the camera preview first"') + '>' + icon('frame', 17) + 'Choose Frame</button>'
-      + '<div class="gl-ai"><button class="cs-edit" disabled title="' + COMING + '">' + icon('wand', 14) + 'AI Thumbnail Generator</button>'
-      + '<small>Generate thumbnails with AI</small></div></div></div>'
-      + '<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden data-input="thumb"></section>';
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:12px">Schedule</h3>'
+      + '<input data-tag-input="related" placeholder="AMD" style="text-transform:uppercase"></div><div class="cs-hint">Type a symbol and press Enter.</div></div></section>';
+  }
+  function cardThumb() {
+    return '<section class="cs-card"><h3 style="margin-bottom:6px">Cover picture <span style="font-weight:400;font-size:12.5px;color:#8798ac">(optional)</span></h3>'
+      + '<p class="cs-sub">People see this before your video starts.</p><div class="gl-thumb-row">'
+      + '<div class="gl-thumb-art">' + (draft.thumbUrl ? '<img src="' + esc(draft.thumbUrl) + '" alt="">' : 'No picture yet') + '</div>'
+      + '<div class="gl-thumb-side"><p>Best size: 1280x720<br>Up to 50MB &middot; animated GIFs keep moving</p>'
+      + '<button class="gl-btn-line" data-action="pick-thumb">' + icon('upload', 17) + 'Upload a picture</button>'
+      + '<button class="gl-btn-line" data-action="grab-frame"' + (stream ? '' : ' disabled title="Start the camera test first"') + '>' + icon('frame', 17) + 'Use a camera frame</button>'
+      + '</div></div><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden data-input="thumb"></section>';
+  }
+  function cardSchedule() {
+    return '<section class="cs-card"><h3 style="margin-bottom:12px">When</h3>'
       + '<div style="display:flex;gap:22px;flex-wrap:wrap;align-items:center">'
-      + [['now', 'Go Live Now'], ['later', 'Schedule for Later'], ['recurring', 'Recurring Stream']].map(function (o) {
-        var disabled = o[0] === 'recurring';
-        return '<button class="gl-choice' + (draft.schedule === o[0] ? ' gl-on' : '') + '" style="width:auto;padding:8px 0;border:0" data-schedule="' + o[0] + '"'
-          + (disabled ? ' disabled title="' + COMING + '"' : '') + '><span class="gl-dot" style="margin:0"></span>'
-          + '<b style="font-size:13.5px">' + esc(o[1]) + '</b></button>';
-      }).join('')
-      + '<div style="margin-left:auto;font-size:12.5px;color:#8798ac">Estimated Start<br><b style="color:#e6edf5;font-size:13.5px">'
-      + esc(draft.schedule === 'later' && draft.scheduleDate ? (draft.scheduleDate + ' ' + draft.scheduleTime) : 'Now') + '</b></div></div>'
+      + [['now', 'Go live now'], ['later', 'Schedule for later']].map(function (o) {
+        return '<button class="gl-choice' + (draft.schedule === o[0] ? ' gl-on' : '') + '" style="width:auto;padding:8px 0;border:0" data-schedule="' + o[0] + '">'
+          + '<span class="gl-dot" style="margin:0"></span><b style="font-size:13.5px">' + esc(o[1]) + '</b></button>';
+      }).join('') + '</div>'
       + (draft.schedule === 'later'
         ? '<div class="cs-row" style="margin-top:14px"><input type="date" class="cs-input" data-field="scheduleDate" value="' + esc(draft.scheduleDate) + '">'
           + '<input type="time" class="cs-input" data-field="scheduleTime" value="' + esc(draft.scheduleTime) + '"></div>'
+          + '<div class="cs-hint">Your Watch Page and chat open right away so people can gather. Video starts when you do.</div>'
         : '')
       + '</section>';
+  }
+  function cardAudience() {
+    return '<section class="cs-card"><h3 style="margin-bottom:8px">Who can watch</h3>'
+      + AUDIENCES.map(function (a) {
+        var on = draft.audience === a.key;
+        return '<button class="gl-choice' + (on ? ' gl-on' : '') + '" data-audience="' + a.key + '">'
+          + '<span class="gl-choice-ico">' + icon(a.icon, 18) + '</span>'
+          + '<span><b>' + esc(a.label) + '</b><small>' + esc(a.sub) + '</small></span><span class="gl-dot"></span></button>';
+      }).join('') + '</section>';
+  }
+  function cardGroup() {
+    return '<section class="cs-card"><h3 style="margin-bottom:6px">Also show it in a group <span style="font-weight:400;font-size:12.5px;color:#8798ac">(optional)</span></h3>'
+      + '<p class="cs-sub">Your stream always plays on your Watch Page. Pick a group only if you also want it announced there.</p>'
+      + '<div class="cs-field" style="margin-bottom:0"><select class="cs-select" data-field="groupId">'
+      + '<option value="0">No group, just my Watch Page</option>'
+      + (Number(draft.groupId) && !groups.some(function (g) { return Number(g.id) === Number(draft.groupId); }) ? '<option value="' + esc(draft.groupId) + '" selected>' + esc(groupName()) + '</option>' : '')
+      + groups.map(function (g) {
+          return '<option value="' + esc(g.id) + '"' + (Number(draft.groupId) === Number(g.id) ? ' selected' : '') + '>' + esc(g.name) + (Number(g.owner_id) === Number(cfg.userId) ? ' (yours)' : '') + '</option>';
+        }).join('') + '</select>'
+      + '<div class="cs-hint">You must be a member of a group to go live in it. <a style="color:#2b6cff" href="' + esc(cfg.groupsUrl) + '">Browse groups</a></div></div></section>';
+  }
 
-    // The live workflow already has a separate 3D model editor. Do not render
-    // the legacy Orbit Photos editor here; two controls edited the same feature.
-
-    html += footer('Cancel', 'Continue to Scene & Sources', true);
+  function stepSetup() {
+    var html = stepHead(0, 'Give your stream a name. That is all you need here.')
+      + cardTitle()
+      + moreButton('setup', 'Add a description and more (optional)')
+      + (moreOpen('setup') ? cardSetupMore() : '')
+      + footer('Start over', 'Next: connect your video', true);
     return html;
   }
 
-  function stepScene() {
-    var html = '<section class="cs-card"><h3 style="margin-bottom:6px">Scene Layout</h3>'
-      + '<p class="cs-sub">Choose what your viewers see.</p><div class="gl-scene-grid">'
-      + [['camera', 'Camera only', 'Just your webcam'],
-         ['screen', 'Screen share', 'Share a chart or window'],
-         ['both', 'Screen + camera', 'Screen with camera inset']].map(function (o) {
-        var art = o[0] === 'camera'
-          ? '<i style="inset:12% 22%"></i>'
-          : (o[0] === 'screen' ? '<i style="inset:10%"></i>' : '<i style="inset:10%"></i><i style="right:8%;bottom:9%;width:28%;height:34%;background:#2b6cff"></i>');
-        var disabled = o[0] === 'both';
-        return '<button class="gl-scene' + (draft.scene === o[0] ? ' gl-on' : '') + '" data-scene="' + o[0] + '"'
-          + (disabled ? ' disabled title="' + COMING + '"' : '') + '>'
+  function cardScene() {
+    return '<section class="cs-card"><h3 style="margin-bottom:6px">What to test</h3>'
+      + '<p class="cs-sub">Pick what the test shows.</p><div class="gl-scene-grid">'
+      + [['camera', 'Camera', 'Your webcam'],
+         ['screen', 'Screen', 'A chart or window']].map(function (o) {
+        var art = o[0] === 'camera' ? '<i style="inset:12% 22%"></i>' : '<i style="inset:10%"></i>';
+        return '<button class="gl-scene' + (draft.scene === o[0] ? ' gl-on' : '') + '" data-scene="' + o[0] + '">'
           + '<div class="gl-scene-art">' + art + '</div><b>' + esc(o[1]) + '</b><small>' + esc(o[2]) + '</small></button>';
       }).join('') + '</div></section>';
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:6px">Sources</h3><p class="cs-sub">Pick the camera and microphone this stream uses.</p>'
+  }
+  function cardSources() {
+    return '<section class="cs-card"><h3 style="margin-bottom:6px">Camera and microphone</h3><p class="cs-sub">Choose which ones the test uses.</p>'
       + '<div class="cs-row">'
       + '<div class="cs-field"><label>Camera</label><select class="cs-select" data-field="videoDeviceId">'
       + (devices.video.length
         ? devices.video.map(function (d) { return '<option value="' + esc(d.deviceId) + '"' + (draft.videoDeviceId === d.deviceId ? ' selected' : '') + '>' + esc(d.label || 'Camera') + '</option>'; }).join('')
-        : '<option value="">Start the preview to list cameras</option>') + '</select></div>'
+        : '<option value="">Start the test to list cameras</option>') + '</select></div>'
       + '<div class="cs-field"><label>Microphone</label><select class="cs-select" data-field="audioDeviceId">'
       + (devices.audio.length
         ? devices.audio.map(function (d) { return '<option value="' + esc(d.deviceId) + '"' + (draft.audioDeviceId === d.deviceId ? ' selected' : '') + '>' + esc(d.label || 'Microphone') + '</option>'; }).join('')
-        : '<option value="">Start the preview to list microphones</option>') + '</select></div>'
+        : '<option value="">Start the test to list microphones</option>') + '</select></div>'
       + '</div>'
-      + '<button class="gl-btn-line" style="width:auto;padding:0 20px" data-action="start-preview">' + icon('cam', 17) + (stream ? 'Restart preview with these devices' : 'Start camera preview') + '</button>'
+      + '<div class="cs-row">'
+      + '<div class="cs-field"><label>Resolution</label><select class="cs-select" data-field="resolution">'
+      + ['640x360', '854x480', '1280x720', '1920x1080'].map(function (o) {
+        return '<option' + (draft.resolution === o ? ' selected' : '') + '>' + esc(o) + '</option>';
+      }).join('') + '</select></div>'
+      + '<div class="cs-field"><label>Frame rate</label><select class="cs-select" data-field="framerate">'
+      + [24, 30, 60].map(function (o) {
+        return '<option value="' + o + '"' + (Number(draft.framerate) === o ? ' selected' : '') + '>' + o + ' fps</option>';
+      }).join('') + '</select></div></div>'
+      + '<button class="gl-switchrow" data-toggle="echoCancel">' + icon('mic', 17) + '<b>Echo cancellation</b>'
+      + '<em class="' + (draft.echoCancel ? '' : 'gl-off') + '">' + (draft.echoCancel ? 'On' : 'Off') + '</em></button>'
+      + '<button class="gl-switchrow" data-toggle="noiseSuppress">' + icon('signal', 17) + '<b>Noise suppression</b>'
+      + '<em class="' + (draft.noiseSuppress ? '' : 'gl-off') + '">' + (draft.noiseSuppress ? 'On' : 'Off') + '</em></button>'
+      + '<div class="cs-label" style="margin-top:16px">Microphone level (speak to see it move)</div><div class="gl-meter"><i data-meter></i></div>'
+      + '<button class="gl-btn-line" style="width:auto;padding:0 20px;margin-top:14px" data-action="start-preview">' + icon('cam', 17) + (stream ? 'Restart the test with these' : 'Start the camera test') + '</button>'
+      + (stream ? '<button class="gl-btn-line" data-action="stop-preview">Stop preview &amp; release mic</button>' : '')
       + '</section>';
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:6px">Overlays</h3><p class="cs-sub">Layer live market data and moderated chat over your stream.</p>'
-      + '<button class="gl-switchrow" data-action="refresh-ticker">' + icon('signal', 17) + '<b>Live ticker card' + (draft.ticker ? ' - $' + esc(draft.ticker) : '') + '</b>'
+  }
+  function cardOverlays() {
+    return '<section class="cs-card"><h3 style="margin-bottom:6px">On-screen extras</h3><p class="cs-sub">Put a live price card or the chat on top of your video.</p>'
+      + '<button class="gl-switchrow" data-action="refresh-ticker">' + icon('signal', 17) + '<b>Live price card' + (draft.ticker ? ' - $' + esc(draft.ticker) : '') + '</b>'
       + '<em class="' + (quote ? '' : 'gl-off') + '">' + (quote ? 'On' : 'No ticker') + '</em></button>'
       + '<a class="gl-switchrow" id="chat-overlay" href="' + esc(cfg.chatOverlayEditorUrl || '?chat_overlay=1#chat-overlay') + '" data-manage-chat-overlay>'
-      + icon('chat', 17) + '<b>On-Screen Live Chat</b><em data-overlay-status class="' + (overlaySettings.enabled ? '' : 'gl-off') + '">'
-      + (overlaySettings.enabled ? 'On' : 'Off') + '</em></a>'
-      + '<button class="gl-switchrow" disabled title="' + COMING + '">' + icon('poll', 17) + '<b>Lower third &amp; alert overlays</b><em class="gl-off">Off</em></button>'
-      + '</section>';
+      + icon('chat', 17) + '<b>Chat on screen</b><em data-overlay-status class="' + (overlaySettings.enabled ? '' : 'gl-off') + '">'
+      + (overlaySettings.enabled ? 'On' : 'Off') + '</em></a></section>';
+  }
 
-    html += footer('Back to Stream Setup', 'Continue to Stream Settings');
+  /* is the streaming app's video arriving? painted in place, so a timed check never rebuilds the page (and never blinks the camera test) */
+  function appLive() { return !!(!streamKeyError && streamKey && streamKey.is_live); }
+  function connMarkup() {
+    if (streamKeyError) { return '<div class="gl-conn gl-conn-bad">' + icon('help', 18) + '<div><b>We could not check your stream.</b><span>' + esc(streamKeyError) + '</span></div><button class="gl-btn-line" data-action="check-conn">Check again</button></div>'; }
+    if (!streamKey) { return '<div class="gl-conn">' + icon('clock', 18) + '<div><b>Checking...</b></div></div>'; }
+    if (appLive()) { return '<div class="gl-conn gl-conn-ok">' + icon('checkCircle', 18) + '<div><b>We can see your video.</b><span>Your streaming app is connected. You are ready for the next step.</span></div></div>'; }
+    return '<div class="gl-conn gl-conn-wait">' + icon('clock', 18) + '<div><b>Waiting for your streaming app.</b><span>Press Start Streaming in the app. This turns green by itself within a few seconds.</span></div>'
+      + '<button class="gl-btn-line" data-action="check-conn">Check again</button></div>';
+  }
+  function paintConn() {
+    var hosts = document.querySelectorAll('[data-conn]');
+    var html=connMarkup();
+    for(var i=0;i<hosts.length;i++){if(hosts[i]._conn!==html){hosts[i]._conn=html;hosts[i].innerHTML=html;}}
+    var row = document.querySelector('.gl-health-row[data-app]');
+    if (row) { row.outerHTML = healthRow('Streaming app', appLive(), appLive() ? 'Connected' : 'Waiting', 'settings', false, 'app'); }
+    var vid = document.querySelector('[data-live="video"]');
+    if (vid) { vid.textContent = appLive() ? 'Encoder connected' : 'Waiting for your app'; }
+    var check = document.querySelector('.gl-check[data-check="app"]');
+    if (check && check.classList.contains('cs-warn') === appLive()) { render(); }
+  }
+  var connPending=null;
+  function refreshConn() {
+    if(connPending)return connPending;
+    if (!cfg.streamKeyEndpoint) { return Promise.resolve(); }
+    var rev=keyRevision;
+    return connPending=api(cfg.streamKeyEndpoint).then(function (d) {
+      if(rev!==keyRevision)return;
+      if(!d || !d.key)throw Error('Missing encoder status');
+      if (d && d.key) {
+        if (streamKey) { streamKey.is_live = !!d.key.is_live; streamKey.last_used_at = d.key.last_used_at; streamKey.configured = d.key.configured; }
+        else { streamKey = d.key; }
+        streamKeyError = '';
+      }
+      paintConn();
+    }).catch(function () {
+      if(rev!==keyRevision)return;
+      streamKeyError='Encoder status unavailable. Retrying automatically.';paintConn();
+      document.querySelectorAll('[data-action="check-conn"]').forEach(function(btn){
+        btn.disabled=false;btn.textContent='Retry connection';
+      }); }).finally(function(){connPending=null;});
+  }
+
+  function cardObs() {
+    return '<section class="cs-card gl-obs-guide"><h3 style="margin-bottom:6px">Send your video</h3>'
+      + '<p class="cs-sub">Your video comes from a free streaming app on your computer. Do these three things once and you are set for every stream.</p>'
+      + '<ol class="gl-ol"><li><b>Get the app.</b> <span>Most streamers use OBS Studio. It is free.</span> <a class="gl-link" href="https://obsproject.com/download" target="_blank" rel="noopener">Download OBS</a></li>'
+      + '<li><b>Paste these two things into it.</b> <span>In OBS open Settings, then Stream. Set Service to Custom. Copy each box below and paste it in.</span>'
+      + '<div data-obs-panel style="margin-top:12px">' + obsPanelMarkup() + '</div></li>'
+      + '<li><b>Press Start Streaming in the app.</b> <span>Then look here:</span><div data-conn style="margin-top:10px">' + connMarkup() + '</div></li></ol></section>';
+  }
+
+  function stepScene() {
+    var html = stepHead(1, 'Connect the app that sends your video. If you have streamed here before, just press Start Streaming in your app.')
+      + cardObs()
+      + moreButton('video', 'Test my camera and microphone, on-screen extras (optional)')
+      + (moreOpen('video') ? cardScene() + cardSources() + cardOverlays() : '');
+    if (cfg.isAdmin) {
+      html += moreButton('admin', 'Video server settings (admin only)')
+        + (moreOpen('admin') ? '<section class="cs-card"><p class="cs-sub">Paste the three values the installer printed, then switch it on. Every streamer picks these up immediately.</p>'
+          + '<div data-ingest-panel>' + ingestPanelMarkup() + '</div></section>' : '');
+    }
+    html += footer('Back', 'Next: who can watch');
     return html;
   }
 
@@ -1503,18 +1716,25 @@ if (!function_exists('sml_gl_script')) {
   var streamKeyError = '';
   var keyRevealed = false;
 
+  var keyRevision=0;
   function loadStreamKey(reveal) {
+    var rev=++keyRevision;
     return api(cfg.streamKeyEndpoint + (reveal ? '?reveal=1' : ''))
       .then(function (d) {
+        if(rev!==keyRevision)return;
+        if(!d || !d.key)throw Error('Encoder status unavailable.');
         streamKey = d.key;
         streamKeyError = '';
         keyRevealed = !!(d.key && d.key.stream_key);
         paintObsPanel();
+        paintConn();
         return d;
       })
       .catch(function (e) {
+        if(rev!==keyRevision)return;
         streamKeyError = e.message;
         paintObsPanel();
+        paintConn();
       });
   }
 
@@ -1549,14 +1769,14 @@ if (!function_exists('sml_gl_script')) {
 
     html += field('Server', streamKey.ingest_url || 'Not set yet',
       '<button class="gl-btn-line" style="width:auto;padding:0 16px" data-obs="copy-server">Copy</button>',
-      'In OBS pick Service: Custom, then paste this as the Server.');
+      'Paste this into the box called Server.');
 
     html += field('Stream Key',
       keyRevealed && streamKey.stream_key ? streamKey.stream_key : streamKey.masked_key,
       '<button class="gl-btn-line" style="width:auto;padding:0 16px" data-obs="'
         + (keyRevealed ? 'copy-key' : 'reveal') + '">' + (keyRevealed ? 'Copy' : 'Reveal') + '</button>'
       + '<button class="gl-btn-line" style="width:auto;padding:0 16px" data-obs="rotate">Reset</button>',
-      'Treat this like a password. Anyone with it can broadcast as you. Reset invalidates the old key immediately.');
+      'Paste this into the box called Stream Key. Treat it like a password: anyone with it can stream as you. Reset makes a new one and switches the old one off.');
 
     if (streamKey.playback_url) {
       html += field('Playback URL', streamKey.playback_url,
@@ -1564,20 +1784,11 @@ if (!function_exists('sml_gl_script')) {
         'Where viewers watch. Filled in automatically by your ingest provider.');
     }
 
-    html += '<div class="gl-switchrow" style="border-top:1px solid #16202e;padding-top:12px">'
-      + icon('signal', 17) + '<b>Encoder status</b>'
-      + '<em class="' + (streamKey.is_live ? '' : 'gl-off') + '">'
-      + (streamKey.is_live ? 'Live' : 'Not connected') + '</em></div>';
-
-    if (streamKey.last_used_at) {
-      html += '<div class="cs-hint">Last publish: ' + esc(streamKey.last_used_at) + ' UTC</div>';
-    }
-
-    html += '<div class="cs-hint" style="margin-top:12px;line-height:1.7">'
-      + '<b style="color:#c2cede">Recommended OBS settings</b><br>'
+    html += '<details class="gl-obs-tips"><summary>Best picture settings for OBS (optional)</summary><div class="cs-hint" style="margin-top:8px;line-height:1.7">'
+      + (streamKey.last_used_at ? 'Last time your app connected: ' + esc(streamKey.last_used_at) + ' UTC<br>' : '')
       + 'Output mode Advanced &middot; Encoder x264 or NVENC &middot; Rate control CBR<br>'
       + 'Bitrate 4500 Kbps for 1080p30, 6000 for 1080p60 &middot; Keyframe interval 2s<br>'
-      + 'Audio 128 Kbps &middot; 48 kHz stereo</div>';
+      + 'Audio 128 Kbps &middot; 48 kHz stereo</div></details>';
 
     // Live video slot picker paints itself in here. Declared as part of this
     // markup so it survives the panel repainting.
@@ -1635,6 +1846,8 @@ if (!function_exists('sml_gl_script')) {
   }
 
   function saveIngest(patch) {
+    if(saveIngest.pending)return Promise.resolve(false);
+    saveIngest.pending=true;
     var body = patch || {};
     document.querySelectorAll('[data-ingest]').forEach(function (el) {
       var key = el.getAttribute('data-ingest');
@@ -1643,80 +1856,18 @@ if (!function_exists('sml_gl_script')) {
     });
     return api(cfg.rtmpSettingsEndpoint, { method: 'POST', json: body })
       .then(function (d) {
-        ingest = d.settings || ingest;
+        if(!d || !d.settings)throw Error('Streaming settings were not confirmed.');
+        ingest=d.settings;
         paintIngestPanel();
-        return loadStreamKey(false);
+        loadStreamKey(false);return true;
       })
-      .catch(function (e) { window.alert(e.message); });
-  }
-
-  function stepSettings() {
-    var html = '<section class="cs-card"><h3 style="margin-bottom:6px">Video Quality</h3><p class="cs-sub">Applied to your camera when the preview restarts.</p>'
-      + '<div class="cs-row">'
-      + '<div class="cs-field"><label>Resolution</label><select class="cs-select" data-field="resolution">'
-      + ['640x360', '854x480', '1280x720', '1920x1080'].map(function (o) {
-        return '<option' + (draft.resolution === o ? ' selected' : '') + '>' + esc(o) + '</option>';
-      }).join('') + '</select></div>'
-      + '<div class="cs-field"><label>Frame rate</label><select class="cs-select" data-field="framerate">'
-      + [24, 30, 60].map(function (o) {
-        return '<option value="' + o + '"' + (Number(draft.framerate) === o ? ' selected' : '') + '>' + o + ' fps</option>';
-      }).join('') + '</select></div></div>'
-      + '<button class="gl-btn-line" style="width:auto;padding:0 20px" data-action="start-preview">Apply and restart preview</button></section>';
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:6px">Audio</h3><p class="cs-sub">Speak to check your levels.</p>'
-      + '<button class="gl-switchrow" data-toggle="echoCancel">' + icon('mic', 17) + '<b>Echo cancellation</b>'
-      + '<em class="' + (draft.echoCancel ? '' : 'gl-off') + '">' + (draft.echoCancel ? 'On' : 'Off') + '</em></button>'
-      + '<button class="gl-switchrow" data-toggle="noiseSuppress">' + icon('signal', 17) + '<b>Noise suppression</b>'
-      + '<em class="' + (draft.noiseSuppress ? '' : 'gl-off') + '">' + (draft.noiseSuppress ? 'On' : 'Off') + '</em></button>'
-      + '<div class="cs-label" style="margin-top:16px">Input level</div><div class="gl-meter"><i data-meter></i></div></section>';
-
-    html += '<section class="cs-card"><div class="cs-head-row"><h3>Stream to OBS</h3>'
-      + '<span class="gl-badge-q' + (streamKey && streamKey.is_live ? '' : ' gl-warn') + '">'
-      + (streamKey && streamKey.is_live ? 'Receiving stream' : 'Waiting for encoder') + '</span></div>'
-      + '<p class="cs-sub">Paste these into OBS under Settings &rarr; Stream, choosing Custom as the service.</p>'
-      + '<div data-obs-panel>' + obsPanelMarkup() + '</div></section>';
-
-    if (cfg.isAdmin) {
-      html += '<section class="cs-card"><h3 style="margin-bottom:6px">Ingest Server <span style="font-weight:400;font-size:12px;color:#8798ac">(admin only)</span></h3>'
-        + '<p class="cs-sub">Paste the three values the installer printed, then switch it on. '
-        + 'Every streamer picks these up immediately.</p>'
-        + '<div data-ingest-panel>' + ingestPanelMarkup() + '</div></section>';
-    }
-
-    html += footer('Back to Scene & Sources', 'Continue to Audience & Options');
-    return html;
+      .catch(function (e) { say(e.message);return false; }).finally(function(){saveIngest.pending=false;});
   }
 
   function stepAudience() {
-    var html = '<section class="cs-card"><h3 style="margin-bottom:6px">Where does this stream go?</h3>'
-      + '<p class="cs-sub">Your stream always goes to your public Watch Page. You can also host it inside one of your groups — that part is optional.</p>'
-      + '<div class="cs-field"><label>Host group <span style="font-weight:400;opacity:.7">(optional)</span></label><select class="cs-select" data-field="groupId">'
-      + '<option value="0"' + (Number(draft.groupId) ? '' : ' selected') + '>No group — my Watch Page only</option>'
-      + groups.map(function (g) {
-          return '<option value="' + esc(g.id) + '"' + (Number(draft.groupId) === Number(g.id) ? ' selected' : '') + '>' + esc(g.name) + '</option>';
-        }).join('')
-      /* a saved group that is not in the loaded list still has to show as the selection, or the menu would
-         read "No group" while Go Live quietly sent the old id */
-      + (Number(draft.groupId) && !groups.some(function (g) { return Number(g.id) === Number(draft.groupId); })
-        ? '<option value="' + esc(draft.groupId) + '" selected>' + esc(groupName()) + '</option>' : '')
-      + '</select>'
-      + '<div class="cs-hint">Pick a group to open a live room there and notify its members — you must be a member of it. '
-      + 'Leave it on “No group” to go live on your channel only. '
-      + '<a style="color:#2b6cff" href="' + esc(cfg.groupsUrl) + '">Browse groups</a></div></div></section>';
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:6px">Engagement</h3><p class="cs-sub">Toggle what viewers can do during the stream.</p>'
-      + ENGAGEMENT.map(function (e) {
-        var on = !!draft.engagement[e.key];
-        return '<button class="gl-switchrow" data-engagement="' + e.key + '">' + icon(e.icon, 17)
-          + '<b>' + esc(e.label) + '</b><em class="' + (on ? '' : 'gl-off') + '">' + (on ? 'On' : 'Off') + '</em></button>';
-      }).join('') + '</section>';
-
-    html += '<section class="cs-card"><h3 style="margin-bottom:6px">Alerts &amp; Notifications</h3>'
-      + '<p class="cs-sub">Posting alerts into the group during a stream is part of the group live system.</p>'
-      + '<button class="gl-switchrow" disabled title="' + COMING + '">' + icon('bell', 17) + '<b>Notify followers when I go live</b><em class="gl-off">Off</em></button>'
-      + '<button class="gl-switchrow" disabled title="' + COMING + '">' + icon('poll', 17) + '<b>Auto-post stock alerts to the group</b><em class="gl-off">Off</em></button></section>';
-
-    html += footer('Back to Stream Settings', 'Continue to Go Live');
+    var html = stepHead(2, 'Choose who can watch and when. Everything else on this step is optional.')
+      + cardAudience() + cardSchedule() + cardThumb() + cardGroup()
+      + footer('Back', 'Next: check and go live');
     return html;
   }
 
@@ -1724,744 +1875,57 @@ if (!function_exists('sml_gl_script')) {
     if (draft.live) { return stepLiveDashboard(); }
     var ready = readiness();
     var isScheduled = draft.schedule === 'later';
-    var html = '<section class="cs-card"><h3 style="margin-bottom:6px">Ready to go live</h3>'
-      + '<p class="cs-sub">Scheduling opens your Watch Page and its shared live chat now. Video appears only when your real stream starts.</p>'
+    var blocked = ready.filter(function (r) { return !r.ok && !r.soft; }).length;
+    var html = stepHead(3, blocked ? 'Almost there. Fix what is marked below, then go live.' : (isScheduled ? 'Everything is in place. Schedule it when you are ready.' : (appLive() ? 'Everything is in place. Press the button when you are ready.' : 'You can go live now. Your video joins as soon as your streaming app starts.')))
+      + '<section class="cs-card"><h3 style="margin-bottom:10px">Checklist</h3>'
       + ready.map(function (r) {
-        return '<div class="cs-check' + (r.ok ? '' : ' cs-warn') + '"><i>' + icon(r.ok ? 'check' : 'clock', 16) + '</i>' + esc(r.label)
-          + (r.note ? '<span>' + esc(r.note) + '</span>' : '') + '</div>';
+        return '<div class="cs-check gl-check' + (r.ok ? '' : ' cs-warn') + '" data-check="' + r.key + '"><i>' + icon(r.ok ? 'check' : 'clock', 16) + '</i><div><b>' + esc(r.label) + '</b>'
+          + (r.note ? '<small>' + esc(r.note) + '</small>' : '') + '</div>'
+          + (!r.ok && r.fix != null ? '<button class="gl-btn-line gl-fix" data-go="' + r.fix + '">' + esc(r.fixLabel || 'Fix') + '</button>' : (!r.ok && r.href ? '<a class="gl-btn-line gl-fix" href="' + esc(r.href) + '">Fix</a>' : '')) + '</div>';
       }).join('') + '</section>';
 
-    html += '<section class="cs-card"><h3 style="margin-bottom:14px">Stream summary</h3><dl class="cs-def">'
+    html += '<section class="cs-card"><h3 style="margin-bottom:14px">Your stream</h3><dl class="cs-def">'
       + '<dt>Title</dt><dd>' + esc(draft.title || '—') + '</dd>'
-      + '<dt>Primary ticker</dt><dd>' + esc(draft.ticker ? '$' + draft.ticker + (draft.tickerName ? ' - ' + draft.tickerName : '') : '—') + '</dd>'
-      + '<dt>Category</dt><dd>' + esc(draft.category) + '</dd>'
-      + '<dt>Content type</dt><dd>' + esc(draft.contentType) + '</dd>'
-      + '<dt>Audience</dt><dd>' + esc((AUDIENCES.filter(function (a) { return a.key === draft.audience; })[0] || {}).label || '') + '</dd>'
-      + '<dt>Host group</dt><dd>' + esc(groupName() || 'None — Watch Page only') + '</dd>'
-      + '<dt>Scene</dt><dd>' + esc(draft.scene === 'screen' ? 'Screen share' : 'Camera only') + '</dd>'
+      + '<dt>Main stock</dt><dd>' + esc(draft.ticker ? '$' + draft.ticker + (draft.tickerName ? ' - ' + draft.tickerName : '') : '—') + '</dd>'
+      + '<dt>Who can watch</dt><dd>' + esc((AUDIENCES.filter(function (a) { return a.key === draft.audience; })[0] || {}).label || '') + '</dd>'
+      + '<dt>When</dt><dd>' + esc(isScheduled && draft.scheduleDate ? draft.scheduleDate + ' ' + draft.scheduleTime : 'Now') + '</dd>'
+      + '<dt>Group</dt><dd>' + esc(groupName() || 'None, just my Watch Page') + '</dd>'
       + '<dt>Watch Page</dt><dd>' + (watchChatHandle() ? '<a style="color:#2b6cff" href="' + esc(watchPageUrl()) + '" target="_blank" rel="noopener">' + esc(watchPageUrl()) + '</a>' : 'Set a public profile handle first') + '</dd>'
       + '</dl></section>';
 
-    var blocked = ready.filter(function (r) { return !r.ok; }).length;
-    html += '<div class="cs-actions"><button class="cs-btn" data-back>' + icon('back', 18) + 'Back to Audience &amp; Options</button>'
-      + '<button class="cs-btn cs-btn-gold" data-golive' + (blocked ? ' disabled' : '') + '>' + (isScheduled ? 'Schedule &amp; Open Chat' : 'Go Live Now') + ' ' + icon('rocket', 18) + '</button></div>';
+    html += '<div class="cs-actions"><button class="cs-btn" data-back>' + icon('back', 18) + 'Back</button>'
+      + '<button class="cs-btn cs-btn-gold" data-golive' + (blocked || goBusy ? ' disabled' : '') + '>' + (goBusy ? 'Starting...' : (isScheduled ? 'Schedule and open chat' : 'Go Live Now')) + ' ' + icon('rocket', 18) + '</button></div>';
     return html;
   }
 
-  /* ---------------- Live Insights: the real-time analytics feed for the stream (2026-09-23) ----------------
-     Reads /wp-json/sml-live-insights/v1/stream every 5 s (pauses while the tab is hidden). Everything shown comes from real
-     heartbeats, chat, likes and subscriptions of THIS stream; small samples are labelled, nothing is estimated. */
-  var insights = { data: null, timer: null, busy: false, streamId: '', error: '' };
-  var GLI_GROUP_COLOR = { social: '#a78bfa', search: '#f5a623', site: '#2b6cff', direct: '#7e92a8', email: '#22d3a0', other: '#64748b' };
-
-  function gliCss() {
-    if (document.getElementById('gli-css')) { return; }
-    var st = document.createElement('style');
-    st.id = 'gli-css';
-    st.textContent = ''
-      + '.gli{--gli-mut:#7e92a8;--gli-line:#182130;--gli-blue:#2b6cff;--gli-green:#22d3a0;--gli-amber:#f5a623;--gli-red:#ff566e;--gli-vio:#a78bfa}'
-      + '.gli-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}.gli-head h3{margin:0;font-size:16px}'
-      + '.gli-chip{display:inline-flex;align-items:center;gap:6px;font:700 10px/1 Inter,sans-serif;letter-spacing:.12em;padding:5px 9px;border-radius:999px;background:rgba(34,211,160,.12);color:var(--gli-green)}'
-      + '.gli-chip i{width:7px;height:7px;border-radius:50%;background:currentColor;animation:gliPulse 1.6s ease-out infinite}.gli-chip.wait{background:rgba(245,166,35,.12);color:var(--gli-amber)}.gli-chip.end{background:rgba(126,146,168,.14);color:var(--gli-mut)}.gli-chip.end i{animation:none}'
-      + '.gli-sub{color:var(--gli-mut);font-size:11.5px;margin-left:auto}.gli-sel{background:#0d1622;color:#dbe6f2;border:1px solid #223146;border-radius:8px;padding:5px 8px;font-size:11.5px;max-width:210px}'
-      + '.gli-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:10px;margin-bottom:14px}'
-      + '.gli-k{background:#0d1622;border:1px solid var(--gli-line);border-radius:12px;padding:12px 13px;min-width:0}.gli-k small{display:block;color:var(--gli-mut);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px}'
-      + '.gli-k b{display:block;font-size:24px;line-height:1.05;font-variant-numeric:tabular-nums;color:#f2f7fb}.gli-k em{display:block;font-style:normal;color:var(--gli-mut);font-size:11px;margin-top:5px}'
-      + '.gli-k.hero{background:linear-gradient(160deg,rgba(43,108,255,.16),rgba(13,22,34,1));border-color:rgba(43,108,255,.4)}.gli-k.hero b{font-size:34px}'
-      + '.gli-up{color:var(--gli-green)!important}.gli-down{color:var(--gli-red)!important}'
-      + '.gli-panel{background:#0d1622;border:1px solid var(--gli-line);border-radius:12px;padding:14px;margin-bottom:12px;min-width:0}.gli-panel h4{margin:0 0 10px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#a9b8c9;display:flex;gap:8px;align-items:center}'
-      + '.gli-panel h4 span{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400;color:var(--gli-mut);font-size:11px}'
-      + '.gli-chart{position:relative;height:170px}.gli-chart svg{width:100%;height:100%;display:block;overflow:visible}.gli-tip{position:absolute;pointer-events:none;background:#050a12;border:1px solid #2a3b55;border-radius:8px;padding:6px 9px;font-size:11.5px;color:#e6edf5;white-space:nowrap;transform:translate(-50%,-110%);display:none;z-index:3}'
-      + '.gli-leg{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;color:var(--gli-mut);font-size:11px}.gli-leg i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}'
-      + '.gli-two{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:12px}@media(max-width:1100px){.gli-two{grid-template-columns:1fr}}'
-      + '.gli-tbl{width:100%;border-collapse:collapse;font-size:12px}.gli-tbl th{color:var(--gli-mut);font-weight:600;font-size:10.5px;text-align:right;padding:0 6px 7px;letter-spacing:.04em;white-space:nowrap}.gli-tbl th:first-child,.gli-tbl td:first-child{text-align:left}'
-      + '.gli-tbl td{padding:8px 6px;border-top:1px solid var(--gli-line);text-align:right;font-variant-numeric:tabular-nums;color:#dbe6f2;white-space:nowrap}.gli-tbl td:first-child{white-space:normal;min-width:130px}'
-      + '.gli-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}.gli-bar{display:block;height:4px;border-radius:2px;background:#16233a;margin-top:5px;overflow:hidden}.gli-bar i{display:block;height:100%;border-radius:2px}'
-      + '.gli-best{font-size:9.5px;font-weight:700;letter-spacing:.08em;color:var(--gli-green);border:1px solid rgba(34,211,160,.4);border-radius:5px;padding:2px 5px;margin-left:7px}'
-      + '.gli-scroll{overflow-x:auto}.gli-row{display:flex;align-items:center;gap:9px;margin:7px 0;font-size:12px}.gli-row span:first-child{flex:0 0 118px;color:#dbe6f2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '.gli-row .gli-bar{flex:1;margin:0}.gli-row b{flex:0 0 44px;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}'
-      + '.gli-stack{display:flex;height:9px;border-radius:5px;overflow:hidden;background:#16233a;margin:7px 0 4px}.gli-stack i{display:block;height:100%}.gli-cap{display:flex;gap:12px;flex-wrap:wrap;color:var(--gli-mut);font-size:11px}'
-      + '.gli-ins{list-style:none;margin:0;padding:0}.gli-ins li{display:flex;gap:10px;padding:9px 0;border-top:1px solid var(--gli-line);font-size:13px;line-height:1.5;color:#dbe6f2}.gli-ins li:first-child{border-top:0}'
-      + '.gli-ins li:before{content:"";flex:0 0 8px;height:8px;margin-top:7px;border-radius:50%;background:#5b6b82}.gli-ins li.good:before{background:var(--gli-green)}.gli-ins li.warn:before{background:var(--gli-amber)}'
-      + '.gli-empty{padding:22px 8px;text-align:center;color:var(--gli-mut);font-size:13px;line-height:1.6}.gli-empty b{color:#dbe6f2}'
-      + '@keyframes gliPulse{0%{box-shadow:0 0 0 0 currentColor}70%,100%{box-shadow:0 0 0 7px transparent}}@media(prefers-reduced-motion:reduce){.gli-chip i{animation:none}}';
-    document.head.appendChild(st);
-  }
-
-  function gliDur(s) {
-    s = Math.max(0, Math.round(Number(s) || 0));
-    if (s < 60) { return s + 's'; }
-    var m = Math.floor(s / 60);
-    if (m < 60) { return m + 'm ' + ('0' + (s % 60)).slice(-2) + 's'; }
-    return Math.floor(m / 60) + 'h ' + ('0' + (m % 60)).slice(-2) + 'm';
-  }
-  function gliClock(epoch) { return new Date(epoch * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
-  function gliPct(n, d) { return d > 0 ? Math.round(n / d * 100) : 0; }
-
-  function insightsMarkup() {
-    gliCss();
-    return '<section class="cs-card gli" style="margin-top:18px" data-gli><div class="gli-head"><h3>Live Insights</h3><span class="gli-chip wait" data-gli-chip><i></i>CONNECTING</span><span class="gli-sub" data-gli-sub></span></div>'
-      + '<div data-gli-body><div class="gli-empty">Loading your audience…</div></div></section>';
-  }
-
-  function insightsUrl() {
-    var id = insights.streamId || (draft.live && draft.live.id ? String(draft.live.id).replace(/[^A-Za-z0-9]/g, '') : '') || 'current';
-    return '/wp-json/sml-live-insights/v1/stream?stream=' + encodeURIComponent(id) + '&_=' + Date.now();
-  }
-  function pollInsights() {
-    if (insights.busy || document.hidden) { return; }
-    insights.busy = true;
-    api(insightsUrl())
-      .then(function (data) { insights.data = data; insights.error = ''; })
-      .catch(function (e) { insights.error = (e && e.message) || 'Insights are unavailable right now.'; })
-      .then(function () { insights.busy = false; paintInsights(); });
-  }
-  function startInsights() {
-    if (insights.timer) { return; }
-    pollInsights();
-    insights.timer = window.setInterval(pollInsights, 5000);
-  }
-  function stopInsights() {
-    if (insights.timer) { window.clearInterval(insights.timer); insights.timer = null; }
-    insights.data = null; insights.streamId = '';
-  }
-
-  /* the audience curve: area of viewers per minute, the previous stream dotted, the moments that moved it as markers */
-  function gliChart(d) {
-    var vals = d.curve.vals || [], prev = d.curve.prev || null, n = vals.length;
-    if (n < 2) { return '<div class="gli-empty">The curve starts drawing after the first minute of viewers.</div>'; }
-    var W = 1000, H = 170, padL = 34, padB = 20, padT = 10;
-    var max = Math.max(4, Math.max.apply(null, vals), prev ? Math.max.apply(null, prev) : 0);
-    var pw = W - padL - 6, ph = H - padB - padT;
-    function x(i) { return padL + i / (n - 1) * pw; }
-    function y(v) { return padT + ph - v / max * ph; }
-    var line = vals.map(function (v, i) { return (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); }).join(' ');
-    var area = line + ' L' + x(n - 1).toFixed(1) + ' ' + (padT + ph) + ' L' + x(0).toFixed(1) + ' ' + (padT + ph) + ' Z';
-    var out = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="Viewers per minute">';
-    out += '<defs><linearGradient id="gliFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2b6cff" stop-opacity=".38"/><stop offset="1" stop-color="#2b6cff" stop-opacity="0"/></linearGradient></defs>';
-    [0, 0.5, 1].forEach(function (f) {
-      var yy = padT + ph - ph * f;
-      out += '<line x1="' + padL + '" x2="' + (W - 6) + '" y1="' + yy + '" y2="' + yy + '" stroke="#182130" stroke-width="1" vector-effect="non-scaling-stroke"/>'
-        + '<text x="' + (padL - 6) + '" y="' + (yy + 3) + '" fill="#7e92a8" font-size="11" text-anchor="end">' + Math.round(max * f) + '</text>';
-    });
-    if (prev) {
-      out += '<path d="' + prev.slice(0, n).map(function (v, i) { return (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); }).join(' ') + '" fill="none" stroke="#7e92a8" stroke-width="1.6" stroke-dasharray="5 4" vector-effect="non-scaling-stroke" opacity=".85"/>';
-    }
-    out += '<path d="' + area + '" fill="url(#gliFill)"/><path d="' + line + '" fill="none" stroke="#5b8cff" stroke-width="2.2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>';
-    var sx = d.curve.step || 1, col = { sub: '#22d3a0', likes: '#ff566e', chat: '#a78bfa', peak: '#f5a623' };
-    (d.moments || []).forEach(function (m) {
-      var i = Math.min(n - 1, Math.floor(m.m / sx));
-      out += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(vals[i] || 0).toFixed(1) + '" r="5.5" fill="#0b131f" stroke="' + (col[m.type] || '#fff') + '" stroke-width="2" vector-effect="non-scaling-stroke"/>';
-    });
-    var labels = Math.min(6, n);
-    for (var k = 0; k < labels; k++) {
-      var i2 = Math.round(k / Math.max(1, labels - 1) * (n - 1));
-      out += '<text x="' + x(i2).toFixed(1) + '" y="' + (H - 4) + '" fill="#7e92a8" font-size="11" text-anchor="' + (k === 0 ? 'start' : (k === labels - 1 ? 'end' : 'middle')) + '">' + esc(gliClock(d.curve.start + i2 * sx * 60)) + '</text>';
-    }
-    out += '</svg><div class="gli-tip" data-gli-tip></div>';
-    return out;
-  }
-
-  function gliSources(d) {
-    var rows = d.sources || [];
-    if (!rows.length) { return '<div class="gli-empty">No viewers yet — sources appear the moment someone lands on your Watch Page.</div>'; }
-    var maxTotal = Math.max.apply(null, rows.map(function (r) { return r.total; })) || 1;
-    var eligible = rows.filter(function (r) { return r.total >= 3; });
-    var best = eligible.length >= 2 ? eligible.slice().sort(function (a, b) { return b.avg_watch - a.avg_watch; })[0] : null;
-    var html = '<div class="gli-scroll"><table class="gli-tbl"><thead><tr><th>Source</th><th>Now</th><th>Viewers</th><th>Avg stay</th><th>Chat</th><th>Left &lt;30s</th><th>Subs</th></tr></thead><tbody>';
-    rows.forEach(function (r) {
-      var color = GLI_GROUP_COLOR[r.group] || '#64748b';
-      html += '<tr><td><span class="gli-dot" style="background:' + color + '"></span>' + esc(r.label) + (best && best.key === r.key ? '<span class="gli-best">BEST STAY</span>' : '')
-        + '<span class="gli-bar"><i style="width:' + Math.max(3, Math.round(r.total / maxTotal * 100)) + '%;background:' + color + '"></i></span></td>'
-        + '<td>' + r.now + '</td><td>' + r.total + ' <span style="color:#7e92a8">· ' + r.share + '%</span></td><td>' + esc(gliDur(r.avg_watch)) + '</td>'
-        + '<td>' + (r.members ? r.chat_pct + '%' : '—') + '</td><td>' + (r.bounce_pct == null ? '—' : r.bounce_pct + '%') + '</td><td>' + (r.subs || '—') + '</td></tr>';
-    });
-    return html + '</tbody></table></div>';
-  }
-
-  function gliBars(list, total, color) {
-    if (!list.length) { return '<div class="gli-empty" style="padding:10px 0">Not enough data yet.</div>'; }
-    var max = Math.max.apply(null, list.map(function (r) { return r.total; })) || 1;
-    return list.map(function (r) {
-      return '<div class="gli-row"><span title="' + esc(r.label) + '">' + esc(r.label) + '</span><span class="gli-bar"><i style="width:' + Math.max(4, Math.round(r.total / max * 100)) + '%;background:' + color + '"></i></span><b>' + gliPct(r.total, total) + '%</b></div>';
-    }).join('');
-  }
-
-  function paintInsights() {
-    var root = document.querySelector('[data-gli]');
-    if (!root) { return; }
-    var body = root.querySelector('[data-gli-body]'), chip = root.querySelector('[data-gli-chip]'), sub = root.querySelector('[data-gli-sub]');
-    var d = insights.data;
-    if (!d) {
-      if (insights.error) { body.innerHTML = '<div class="gli-empty"><b>Insights are unavailable right now.</b><br>' + esc(insights.error) + '</div>'; chip.className = 'gli-chip end'; chip.innerHTML = '<i></i>OFFLINE'; }
-      return;
-    }
-    var st = d.stream || {}, live = st.status === 'live', ended = st.status === 'ended';
-    chip.className = 'gli-chip' + (live ? '' : (ended ? ' end' : ' wait'));
-    chip.innerHTML = '<i></i>' + (live ? 'LIVE' : (ended ? 'ENDED' : 'WAITING ROOM'));
-    var streams = d.streams || [];
-    sub.innerHTML = (streams.length > 1 ? '<select class="gli-sel" data-gli-stream>' + streams.map(function (s) {
-        return '<option value="' + esc(s.id) + '"' + (s.id === st.id ? ' selected' : '') + '>' + esc((s.status === 'live' ? '● ' : '') + (s.title || 'Stream') + (s.when ? ' · ' + new Date(s.when).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '')) + '</option>';
-      }).join('') + '</select> ' : '') + (ended ? 'final numbers' : 'updates every 5 s');
-
-    if (!d.tracked) {
-      body.innerHTML = '<div class="gli-empty"><b>' + (live ? 'Waiting for your first viewer' : 'Your Watch Page is open') + '.</b><br>Everything here is real and updates every 5 seconds: who is watching, where they came from, how long they stay, what they do in chat, and where in the world they are. '
-        + 'Share your Watch Page link and watch this fill in.</div>';
-      return;
-    }
-
-    var v = d.curve.vals || [], nv = v.length;
-    var trend = '';
-    if (nv >= 7 && (d.curve.step || 1) === 1) {
-      var base = (v[nv - 7] + v[nv - 6] + v[nv - 5] + v[nv - 4] + v[nv - 3]) / 5;
-      if (base >= 3) { var ch = Math.round((v[nv - 1] - base) / base * 100); trend = '<em class="' + (ch >= 0 ? 'gli-up' : 'gli-down') + '">' + (ch >= 0 ? '▲ ' : '▼ ') + Math.abs(ch) + '% vs previous 5 min</em>'; }
-    }
-    var au = d.audience || {}, ch2 = d.chat || {}, lk = d.likes || {};
-    var vsPrev = d.vs_prev && d.vs_prev.then >= 3 ? '<em class="' + (d.vs_prev.pct >= 0 ? 'gli-up' : 'gli-down') + '">' + (d.vs_prev.pct >= 0 ? '▲ ' : '▼ ') + Math.abs(d.vs_prev.pct) + '% vs your last stream</em>' : '';
-    var kpis = '<div class="gli-kpis">'
-      + '<div class="gli-k hero"><small>Watching now</small><b>' + d.now + '</b>' + (trend || vsPrev || '<em>' + (live ? 'live viewers' : 'in the room') + '</em>') + '</div>'
-      + '<div class="gli-k"><small>Peak</small><b>' + d.peak.n + '</b><em>' + (d.peak.at ? 'at ' + esc(gliClock(Date.parse(d.peak.at) / 1000)) : 'so far') + '</em></div>'
-      + '<div class="gli-k"><small>Unique viewers</small><b>' + d.unique + '</b><em>' + (au.returning ? au.returning + ' have watched before' : 'this stream') + '</em></div>'
-      + '<div class="gli-k"><small>Avg watch time</small><b>' + esc(gliDur(d.avg_watch)) + '</b><em>' + (d.unique ? gliPct(d.stayed_5m, d.unique) + '% stayed 5+ min' : '') + '</em></div>'
-      + '<div class="gli-k"><small>Chat</small><b>' + ch2.total + '</b><em>' + ch2.per_min + '/min · ' + ch2.chatters + ' chatter' + (ch2.chatters === 1 ? '' : 's') + '</em></div>'
-      + '<div class="gli-k"><small>Likes</small><b>' + lk.total + '</b><em>' + (lk.last10 ? '+' + lk.last10 + ' in 10 min' : 'this stream') + '</em></div>'
-      + '<div class="gli-k"><small>New subscribers</small><b>' + (d.subs ? d.subs.gained : 0) + '</b><em>' + (au.subscribers_watching ? au.subscribers_watching + ' subscribers watching' : 'this stream') + '</em></div>'
-      + '<div class="gli-k"><small>Signed in</small><b>' + gliPct(au.members, d.unique) + '%</b><em>' + au.members + ' members · ' + au.guests + ' guests</em></div>'
-      + '</div>';
-
-    var chart = '<div class="gli-panel"><h4>Audience curve<span>viewers per minute' + (d.curve.prev ? ' · dotted = ' + esc(d.curve.prev_title || 'your last stream') : '') + '</span></h4><div class="gli-chart" data-gli-chart>' + gliChart(d) + '</div>'
-      + '<div class="gli-leg"><span><i style="background:#5b8cff"></i>This stream</span>' + (d.curve.prev ? '<span><i style="background:#7e92a8"></i>Last stream, same minute</span>' : '')
-      + '<span style="color:#22d3a0">★ new subscriber</span><span style="color:#ff566e">♥ likes burst</span><span style="color:#a78bfa">✦ chat burst</span><span style="color:#f5a623">▲ peak</span></div></div>';
-
-    var sources = '<div class="gli-panel"><h4>Where viewers come from<span>quality, not just counts</span></h4>' + gliSources(d) + '</div>';
-
-    var totalG = ((d.geo && d.geo.countries) || []).reduce(function (a, c) { return a + c.total; }, 0) || d.unique;
-    var countries = ((d.geo && d.geo.countries) || []).slice(0, 6).map(function (c) { return { label: c.name, total: c.total }; });
-    var cities = ((d.geo && d.geo.cities) || []).slice(0, 5).map(function (c) { return { label: c.city, total: c.total }; });
-    var dv = d.devices || { m: 0, d: 0, t: 0 }, dvT = (dv.m + dv.d + dv.t) || 1;
-    var aud = '<div class="gli-panel"><h4>Audience</h4>'
-      + '<div style="font-size:11px;color:#7e92a8;margin-bottom:2px">Countries</div>' + gliBars(countries, totalG, '#2b6cff')
-      + (cities.length ? '<div style="font-size:11px;color:#7e92a8;margin:10px 0 2px">Cities (3+ viewers)</div>' + gliBars(cities, totalG, '#22d3a0') : '')
-      + '<div style="font-size:11px;color:#7e92a8;margin:12px 0 2px">Devices</div><div class="gli-stack"><i style="width:' + gliPct(dv.d, dvT) + '%;background:#2b6cff"></i><i style="width:' + gliPct(dv.m, dvT) + '%;background:#22d3a0"></i><i style="width:' + gliPct(dv.t, dvT) + '%;background:#f5a623"></i></div>'
-      + '<div class="gli-cap"><span><b style="color:#2b6cff">●</b> Desktop ' + gliPct(dv.d, dvT) + '%</span><span><b style="color:#22d3a0">●</b> Phone ' + gliPct(dv.m, dvT) + '%</span><span><b style="color:#f5a623">●</b> Tablet ' + gliPct(dv.t, dvT) + '%</span></div>'
-      + '<div style="font-size:11px;color:#7e92a8;margin:12px 0 2px">Who is watching</div><div class="gli-stack"><i style="width:' + gliPct(au.members, d.unique) + '%;background:#a78bfa"></i><i style="width:' + gliPct(au.guests, d.unique) + '%;background:#334155"></i></div>'
-      + '<div class="gli-cap"><span><b style="color:#a78bfa">●</b> Signed in ' + gliPct(au.members, d.unique) + '%</span><span><b style="color:#64748b">●</b> Guests ' + gliPct(au.guests, d.unique) + '%</span></div></div>';
-
-    var ins = (d.insights || []).length ? '<ul class="gli-ins">' + d.insights.map(function (i) { return '<li class="' + esc(i.tone) + '">' + esc(i.text) + '</li>'; }).join('') + '</ul>' : '<div class="gli-empty">Insights appear as your audience grows.</div>';
-    body.innerHTML = kpis + chart + '<div class="gli-two">' + sources + aud + '</div><div class="gli-panel" style="margin-bottom:0"><h4>What the data says<span>from this stream only</span></h4>' + ins + '</div>';
-  }
-
-  /* delegated handlers: the panel is re-drawn every 5 s, so nothing is bound to its nodes */
-  document.addEventListener('change', function (event) {
-    var sel = event.target.closest ? event.target.closest('[data-gli-stream]') : null;
-    if (!sel) { return; }
-    if (routeMode && sel.value && sel.value !== routeId && window.__glStreams && window.__glStreams[sel.value]) { window.location.href = window.__glStreams[sel.value]; return; }
-    insights.streamId = sel.value; insights.data = null; pollInsights();
-  });
-  document.addEventListener('mousemove', function (event) {
-    var box = event.target.closest ? event.target.closest('[data-gli-chart]') : null;
-    var tip = document.querySelector('[data-gli-tip]');
-    if (!tip) { return; }
-    if (!box || !insights.data) { tip.style.display = 'none'; return; }
-    var d = insights.data, vals = d.curve.vals || [], n = vals.length;
-    if (n < 2) { return; }
-    var rect = box.getBoundingClientRect();
-    var frac = (event.clientX - rect.left - rect.width * 0.034) / (rect.width * 0.96);
-    var i = Math.max(0, Math.min(n - 1, Math.round(frac * (n - 1))));
-    var sx = d.curve.step || 1;
-    var ev = (d.moments || []).filter(function (m) { return Math.floor(m.m / sx) === i; }).map(function (m) {
-      return ({ sub: '★ new subscriber', likes: '♥ ' + m.n + ' likes', chat: '✦ ' + m.n + ' messages', peak: '▲ peak' })[m.type] || '';
-    }).filter(Boolean);
-    tip.innerHTML = '<b>' + vals[i] + ' viewers</b> · ' + esc(gliClock(d.curve.start + i * sx * 60)) + (d.curve.prev && d.curve.prev[i] != null ? '<br><span style="color:#7e92a8">last stream: ' + d.curve.prev[i] + '</span>' : '') + (ev.length ? '<br>' + esc(ev.join(' · ')) : '');
-    tip.style.left = Math.max(60, Math.min(rect.width - 60, event.clientX - rect.left)) + 'px';
-    tip.style.top = '30px';
-    tip.style.display = 'block';
-  });
-
-  /* ---------------- Live Control Room: the command hub for a stream (2026-09-23) ----------------
-     One panel, six tabs, every action real: Distribute posts (now / at a time / before start / at a viewer milestone / repeating),
-     Q&A + polls (sml-engage), Boost (sml-lw), Super Chat totals, groups the creator owns or belongs to, and the watch-page orbit.
-     "Next Best Moves" ranks what to do next from live signals; nothing posts without the creator pressing a button. */
-  var ctl = { st: null, moves: null, tab: 'promote', timer: null, busy: false, sel: null, form: null, prev: null, msg: '', qa: null, polls: null, boost: null, orbit: null, chan: {}, orbitMsg: '', em: null, emMsg: '', emMap: {} };
-
-  function glcCss() {
-    if (document.getElementById('glc-css')) { return; }
-    var st = document.createElement('style');
-    st.id = 'glc-css';
-    st.textContent = ''
-      + '.glc{--m:#7e92a8;--l:#182130;--b:#2b6cff;--g:#22d3a0;--a:#f5a623;--r:#ff566e}'
-      + '.glc h3{margin:0 0 4px;font-size:16px}.glc-sub{color:var(--m);font-size:12px;margin:0 0 14px}'
-      + '.glc-moves{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-bottom:14px}'
-      + '.glc-move{background:#0d1622;border:1px solid var(--l);border-radius:12px;padding:12px 13px;display:flex;flex-direction:column;gap:6px}.glc-move:first-child{border-color:rgba(43,108,255,.5);background:linear-gradient(160deg,rgba(43,108,255,.14),#0d1622)}'
-      + '.glc-move b{font-size:13.5px;line-height:1.3;color:#f2f7fb}.glc-move p{margin:0;color:var(--m);font-size:12px;line-height:1.45}.glc-conf{height:4px;border-radius:2px;background:#16233a;overflow:hidden}.glc-conf i{display:block;height:100%;background:var(--b)}'
-      + '.glc-move button{align-self:flex-start;margin-top:2px}.glc-move small{color:var(--m);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase}'
-      + '.glc-tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--l);margin-bottom:14px;padding-bottom:10px}'
-      + '.glc-tab{background:transparent;border:1px solid #223146;color:#b8c7d8;border-radius:999px;padding:7px 13px;font:600 12px/1 Inter,sans-serif;cursor:pointer}.glc-tab.on{background:var(--b);border-color:var(--b);color:#fff}.glc-tab em{font-style:normal;opacity:.7;margin-left:5px}'
-      + '.glc-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px}@media(max-width:1000px){.glc-grid{grid-template-columns:1fr}}'
-      + '.glc-box{background:#0d1622;border:1px solid var(--l);border-radius:12px;padding:14px;min-width:0}.glc-box h4{margin:0 0 10px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--m)}'
-      + '.glc-row{display:flex;align-items:center;gap:9px;padding:8px 0;border-top:1px solid var(--l);font-size:13px;color:#dbe6f2}.glc-row:first-of-type{border-top:0}.glc-row>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.glc-row small{color:var(--m);display:block;font-size:11px}'
-      + '.glc label.glc-pick{display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid #223146;border-radius:10px;margin:0 0 7px;font-size:13px;color:#dbe6f2;cursor:pointer}.glc label.glc-pick.off{opacity:.5;cursor:not-allowed}.glc label.glc-pick input{margin:0}'
-      + '.glc-in,.glc textarea.glc-in,.glc select.glc-in{width:100%;background:#0b131f;border:1px solid #223146;border-radius:9px;color:#dbe6f2;padding:9px 11px;font:400 13px/1.4 Inter,sans-serif;box-sizing:border-box}.glc-in:focus{outline:2px solid rgba(43,108,255,.6);outline-offset:1px}'
-      + '.glc-seg{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}.glc-seg button{background:#0b131f;border:1px solid #223146;color:#b8c7d8;border-radius:8px;padding:7px 11px;font:600 12px/1 Inter,sans-serif;cursor:pointer}.glc-seg button.on{border-color:var(--b);color:#fff;background:rgba(43,108,255,.22)}'
-      + '.glc-f{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 10px;color:var(--m);font-size:12px}.glc-f .glc-in{width:90px}.glc-f .glc-in.w{width:190px}'
-      + '.glc-btn{background:var(--b);border:0;color:#fff;border-radius:9px;padding:9px 15px;font:700 12.5px/1 Inter,sans-serif;cursor:pointer}.glc-btn:disabled{opacity:.5;cursor:not-allowed}.glc-btn.ghost{background:transparent;border:1px solid #2a3b55;color:#b8c7d8}.glc-btn.red{background:transparent;border:1px solid rgba(255,86,110,.45);color:var(--r)}.glc-btn.sm{padding:6px 10px;font-size:11.5px}'
-      + '.glc-note{font-size:12px;color:var(--m);line-height:1.5;margin:8px 0 0}.glc-note.ok{color:var(--g)}.glc-note.bad{color:var(--r)}'
-      + '.glc-prev{border:1px dashed #2a3b55;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:12.5px;color:#dbe6f2;line-height:1.5;white-space:pre-wrap;word-break:break-word}.glc-prev small{display:block;color:var(--m);text-transform:uppercase;letter-spacing:.08em;font-size:10px;margin-bottom:4px}'
-      + '.glc-pill{display:inline-block;font:700 10px/1 Inter,sans-serif;letter-spacing:.08em;padding:4px 7px;border-radius:999px;background:#16233a;color:#9fb2c7}.glc-pill.g{background:rgba(34,211,160,.14);color:var(--g)}.glc-pill.a{background:rgba(245,166,35,.14);color:var(--a)}'
-      + '.glc-orb{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;margin-bottom:12px}.glc-orb figure{margin:0;background:#0b131f;border:1px solid #223146;border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:5px}.glc-orb img{width:100%;height:90px;object-fit:contain;border-radius:6px;background:#050a12}.glc-orb .glc-in{padding:5px 7px;font-size:11.5px}'
-      + '.glc-big{font-size:26px;font-weight:700;color:#f2f7fb;font-variant-numeric:tabular-nums}';
-    document.head.appendChild(st);
-  }
-
-  function glcStreamId() { return String((draft.live && draft.live.id) || 'current').replace(/[^A-Za-z0-9]/g, '') || 'current'; }
-  function glcBase() { return '/wp-json/sml-live-control/v1'; }
-  function glcHandle() { return String(cfg.watchChatHandle || (ctl.st && ctl.st.handle) || cfg.handle || '').replace(/[^A-Za-z0-9_-]/g, ''); }
-  function glcFormInit() {
-    if (ctl.form) { return; }
-    ctl.form = { kind: 'update', text: '', when: 'now', at: '', minutes: 30, minv: 25, every: 0, runs: 3, accounts: null, network: false, channels: {}, onlyLive: false };
-  }
-
-  function controlMarkup() {
-    glcCss();
-    return '<section class="cs-card glc" style="margin-top:18px" data-glc><h3>Control Room</h3>'
-      + '<p class="glc-sub">Everything you run during a stream, in one place. Next moves come from your live numbers.</p><div data-glc-body><div class="gli-empty" style="color:#7e92a8;padding:18px 4px">Loading your control room…</div></div></section>';
-  }
-
-  function pollControl() {
-    if (ctl.busy || document.hidden) { return; }
-    ctl.busy = true;
-    var id = glcStreamId();
-    Promise.all([
-      api(glcBase() + '/state?stream=' + encodeURIComponent(id) + '&_=' + Date.now()).catch(function () { return null; }),
-      api(glcBase() + '/moves?stream=' + encodeURIComponent(id) + '&_=' + Date.now()).catch(function () { return null; }),
-      api('/wp-json/sml-engage/v1/qa').catch(function () { return null; })
-    ]).then(function (r) {
-      if (r[2] && r[2].questions) { ctl.qa = r[2].questions; }
-      if (r[0]) { ctl.st = r[0]; glcFormInit(); if (ctl.form.accounts === null) { ctl.form.accounts = {}; (r[0].accounts || []).forEach(function (a) { if (a.ok) { ctl.form.accounts[a.id] = true; } }); } }
-      if (r[1]) { ctl.moves = r[1].moves || []; }
-    }).then(function () { ctl.busy = false; paintControl(false); });
-  }
-  function startControl() {
-    if (ctl.timer) { return; }
-    pollControl();
-    if (ctl.em === null) { glcEmoLoad(); }
-    ctl.timer = window.setInterval(pollControl, 12000);
-  }
-  function stopControl() {
-    if (ctl.timer) { window.clearInterval(ctl.timer); ctl.timer = null; }
-    ctl.st = null; ctl.moves = null; ctl.form = null; ctl.prev = null;
-  }
-
-  function glcTabLoad(tab) {
-    if (tab === 'qa') {
-      api('/wp-json/sml-engage/v1/qa').then(function (d) { ctl.qa = d.questions || []; paintControl(true); }).catch(function () {});
-      api('/wp-json/sml-engage/v1/polls').then(function (d) { ctl.polls = d.polls || []; paintControl(true); }).catch(function () {});
-    } else if (tab === 'boost') {
-      api('/wp-json/sml-lw/v1/boost?handle=' + encodeURIComponent(glcHandle()) + '&_=' + Date.now()).then(function (d) { ctl.boost = d; paintControl(true); }).catch(function () {});
-    } else if (tab === 'orbit') {
-      glcOrbitLoad();
-    } else if (tab === 'emotes') {
-      glcEmoLoad();
-    } else if (tab === 'groups') {
-      (ctl.st && ctl.st.groups || []).forEach(function (g) {
-        if (ctl.chan[g.id]) { return; }
-        ctl.chan[g.id] = [];
-        api(glcBase() + '/group-channels?group_id=' + g.id).then(function (d) { ctl.chan[g.id] = d.channels || []; paintControl(true); }).catch(function () {});
-      });
-    }
-  }
-
-  function glcOrbitLoad() {
-    var tag = 'sml-orbit-' + glcHandle();
-    api('/wp-json/wp/v2/media?search=' + encodeURIComponent(tag) + '&per_page=30&_fields=id,title,caption,description,source_url,mime_type&_=' + Date.now()).then(function (list) {
-      var div = document.createElement('div');
-      var strip = function (s) { div.innerHTML = s || ''; return (div.textContent || '').trim(); };
-      ctl.orbit = (Array.isArray(list) ? list : []).filter(function (m) { return m && m.source_url && m.title && String(m.title.rendered || '').indexOf(tag) === 0; })
-        .sort(function (a, b) { return String(a.title.rendered).localeCompare(String(b.title.rendered)); }).slice(0, 5)
-        .map(function (m) { var lk = strip(m.description && m.description.rendered).match(/https:\/\/\S+/); return { id: m.id, img: m.source_url, cap: strip(m.caption && m.caption.rendered), link: lk ? lk[0] : '', gif: /gif/i.test(m.mime_type || m.source_url) }; });
-      paintControl(true);
-    }).catch(function () { ctl.orbit = ctl.orbit || []; paintControl(true); });
-  }
-
-  function glcWhen(iso) { if (!iso) { return ''; } var d = new Date(iso); return d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
-
-  function glcTabs() {
-    var st = ctl.st || {};
-    var tabs = [['promote', 'Promote'], ['qa', 'Q&A + Polls'], ['boost', 'Boost'], ['money', 'Super Chats'], ['groups', 'Groups'], ['orbit', 'Orbit'], ['emotes', 'Emotes']];
-    return '<div class="glc-tabs" role="tablist">' + tabs.map(function (t) {
-      var n = t[0] === 'promote' ? (st.promos || []).filter(function (p) { return p.status === 'active'; }).length : t[0] === 'money' ? ((st.money && st.money.n) || 0) : t[0] === 'groups' ? (st.groups || []).length : t[0] === 'emotes' ? ((ctl.em && ctl.em.used) || 0) : 0;
-      return '<button class="glc-tab' + (ctl.tab === t[0] ? ' on' : '') + '" role="tab" data-glc-tab="' + t[0] + '">' + t[1] + (n ? '<em>' + n + '</em>' : '') + '</button>';
-    }).join('') + '</div>';
-  }
-
-  function glcMoves() {
-    var mv = ctl.moves || [];
-    if (!mv.length) { return '<div class="glc-note" style="margin:0 0 14px">No suggestions right now — your stream is on track.</div>'; }
-    return '<div class="glc-moves">' + mv.map(function (m, i) {
-      var label = m.act && m.act.type === 'promo' ? 'Prepare post' : m.act && m.act.type === 'countdown' ? 'Schedule countdown' : m.act && m.act.type === 'say' ? 'Got it' : 'Open';
-      return '<div class="glc-move"><small>' + (i === 0 ? 'Best next move' : 'Also worth it') + ' · ' + m.confidence + '%</small><b>' + esc(m.label) + '</b>'
-        + '<div class="glc-conf"><i style="width:' + Math.max(6, m.confidence) + '%"></i></div>'
-        + '<p>' + esc((m.why || []).join(' ')) + '</p><button class="glc-btn sm' + (i ? ' ghost' : '') + '" data-glc-move="' + i + '">' + label + '</button></div>';
-    }).join('') + '</div>';
-  }
-
-  function glcPromoTab() {
-    var st = ctl.st || {}, f = ctl.form, accts = st.accounts || [];
-    var kinds = [['soon', 'Going live soon'], ['start', 'Live now'], ['update', 'Still live'], ['milestone', 'Viewer milestone'], ['custom', 'My own words']];
-    var whens = [['now', 'Now'], ['at', 'At a time'], ['before', 'Before start'], ['milestone', 'At N viewers']];
-    var acc = accts.length ? accts.map(function (a) {
-      return '<label class="glc-pick' + (a.ok ? '' : ' off') + '"><input type="checkbox" data-glc-acc="' + a.id + '"' + (f.accounts && f.accounts[a.id] && a.ok ? ' checked' : '') + (a.ok ? '' : ' disabled') + '> <span>' + esc(a.platform.charAt(0).toUpperCase() + a.platform.slice(1)) + ' · ' + esc(a.handle) + '</span>'
-        + (a.ok ? '' : ' <span class="glc-pill a">' + esc(a.status) + '</span>') + '</label>';
-    }).join('') : '<p class="glc-note">No connected accounts yet. <a style="color:#2b6cff" href="/distribute/" target="_blank" rel="noopener">Connect them in Distribute</a>.</p>';
-    if (st.network) { acc += '<label class="glc-pick"><input type="checkbox" data-glc-net' + (f.network ? ' checked' : '') + '> <span>Facebook · LinkedIn · Tumblr <small style="color:#7e92a8">(your connected network)</small></span></label>'; }
-    var grp = (st.groups || []).map(function (g) {
-      var ch = ctl.chan[g.id];
-      if (ch === undefined) { ctl.chan[g.id] = []; api(glcBase() + '/group-channels?group_id=' + g.id).then(function (d) { ctl.chan[g.id] = d.channels || []; paintControl(true); }).catch(function () {}); }
-      ch = ctl.chan[g.id] || [];
-      if (!ch.length) { return ''; }
-      var best = ch.filter(function (c) { return c.live; })[0] || ch[0];
-      return '<label class="glc-pick"><input type="checkbox" data-glc-chan="' + best.id + '"' + (f.channels[best.id] ? ' checked' : '') + '> <span>' + esc(g.name) + ' <small style="color:#7e92a8">#' + esc(best.name) + '</small></span></label>';
-    }).join('');
-
-    var timing = '';
-    if (f.when === 'at') { timing = '<div class="glc-f">Send at <input class="glc-in w" type="datetime-local" data-glc-f="at" value="' + esc(f.at) + '"></div>'; }
-    if (f.when === 'before') { timing = '<div class="glc-f">Send <input class="glc-in" type="number" min="1" max="1440" data-glc-f="minutes" value="' + f.minutes + '"> minutes before the scheduled start</div>'; }
-    if (f.when === 'milestone') { timing = '<div class="glc-f">Send once <input class="glc-in" type="number" min="5" data-glc-f="minv" value="' + f.minv + '"> viewers are watching</div>'; }
-    var rep = f.when !== 'milestone' ? '<div class="glc-f">Repeat every <input class="glc-in" type="number" min="0" max="720" data-glc-f="every" value="' + f.every + '"> min (0 = once, minimum 15) · up to <input class="glc-in" type="number" min="1" max="12" data-glc-f="runs" value="' + f.runs + '"> posts</div>' : '';
-
-    var list = (st.promos || []).map(function (p) {
-      var pill = p.status === 'active' ? '<span class="glc-pill g">SCHEDULED</span>' : '<span class="glc-pill">DONE</span>';
-      var when = p.min_viewers ? 'at ' + p.min_viewers + ' viewers' : glcWhen(p.fire_at);
-      return '<div class="glc-row"><span><b>' + esc(p.kind === 'soon' ? 'Going live soon' : p.kind === 'start' ? 'Live now' : p.kind === 'update' ? 'Still live' : p.kind === 'milestone' ? 'Milestone' : p.kind === 'wrap' ? 'Wrap-up' : 'Custom') + '</b> ' + pill
-        + '<small>' + esc(when) + (p.repeat_every ? ' · every ' + p.repeat_every + ' min (' + p.runs + '/' + p.max_runs + ')' : '') + ' · ' + (p.accounts.length + (p.network ? 1 : 0)) + ' account' + ((p.accounts.length + (p.network ? 1 : 0)) === 1 ? '' : 's') + (p.groups.length ? ' + ' + p.groups.length + ' group' : '') + (p.note ? ' · ' + esc(p.note) : '') + '</small></span>'
-        + (p.status === 'active' ? '<button class="glc-btn red sm" data-glc-cancel="' + p.id + '">Cancel</button>' : '') + '</div>';
-    }).join('') || '<p class="glc-note">Nothing scheduled yet.</p>';
-
-    return '<div class="glc-grid"><div class="glc-box"><h4>New post</h4>'
-      + '<div class="glc-seg">' + kinds.map(function (k) { return '<button data-glc-kind="' + k[0] + '" class="' + (f.kind === k[0] ? 'on' : '') + '">' + k[1] + '</button>'; }).join('') + '</div>'
-      + '<textarea class="glc-in" rows="2" maxlength="240" placeholder="Add your own line (optional) — the link and tags are added for you" data-glc-f="text">' + esc(f.text) + '</textarea>'
-      + '<h4 style="margin-top:14px">Where</h4>' + acc + (grp ? '<h4 style="margin-top:10px">Your groups</h4>' + grp : '')
-      + '<h4 style="margin-top:14px">When</h4><div class="glc-seg">' + whens.map(function (w) { return '<button data-glc-when="' + w[0] + '" class="' + (f.when === w[0] ? 'on' : '') + '">' + w[1] + '</button>'; }).join('') + '</div>' + timing + rep
-      + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="glc-btn ghost" data-glc-preview>Preview text</button><button class="glc-btn" data-glc-send>' + (f.when === 'now' ? 'Post now' : 'Schedule') + '</button></div>'
-      + (ctl.msg ? '<p class="glc-note ' + (/^✓/.test(ctl.msg) ? 'ok' : 'bad') + '">' + esc(ctl.msg) + '</p>' : '')
-      + (ctl.prev ? ctl.prev.map(function (p) { var v = p.variant || {}; return '<div class="glc-prev"><small>' + esc(p.platform) + ' · ' + esc(p.handle) + '</small>' + esc(v.caption || [v.hook, v.body, v.cta].filter(Boolean).join('\n')) + '</div>'; }).join('') : '')
-      + '<label class="glc-pick" style="margin-top:12px"><input type="checkbox" data-glc-wrap' + ((st.wrap && st.wrap.on) ? ' checked' : '') + '> <span>When I end the stream, post a wrap-up to the places selected above <small style="color:#7e92a8">(only for streams of 5+ minutes with 3+ viewers)</small></span></label>'
-      + (st.timing ? '<p class="glc-note">Your audience peaks when you start around <b>' + esc(st.timing.hour) + ' ET</b> (avg peak ' + st.timing.hour_avg_peak + ') and on <b>' + esc(st.timing.day) + 's</b> (avg peak ' + st.timing.day_avg_peak + '), across ' + st.timing.samples + ' streams.</p>' : '')
-      + '<p class="glc-note">Spaced out automatically: at least ' + ((st.limits && st.limits.gap_min) || 15) + ' minutes between posts and ' + ((st.limits && st.limits.per_hour) || 8) + ' an hour, so your accounts are never spammed.</p></div>'
-      + '<div class="glc-box"><h4>Scheduled &amp; sent</h4>' + list + '</div></div>';
-  }
-
-  function glcQaTab() {
-    var qs = ctl.qa, ps = ctl.polls;
-    var q = qs === null ? '<p class="glc-note">Loading…</p>' : qs.length ? qs.map(function (x) {
-      return '<div class="glc-row"><span>' + (x.pinned ? '📌 ' : '') + esc(x.body) + '<small>' + esc(x.from || 'Viewer') + ' · ' + (x.upvotes || 0) + ' ▲' + (x.status === 'answered' ? ' · answered' : '') + '</small></span>'
-        + (x.status !== 'answered' ? '<button class="glc-btn sm" data-glc-qa="answer:' + x.id + '">Answered</button><button class="glc-btn ghost sm" data-glc-qa="pin:' + x.id + '">Pin</button>' : '<button class="glc-btn ghost sm" data-glc-qa="queue:' + x.id + '">Reopen</button>')
-        + '<button class="glc-btn red sm" data-glc-qa="delete:' + x.id + '">✕</button></div>';
-    }).join('') : '<p class="glc-note">No questions yet. Viewers ask from your watch page; you can also add your own below.</p>';
-    var p = ps === null ? '<p class="glc-note">Loading…</p>' : ps.length ? ps.map(function (x) {
-      var tot = (x.counts || []).reduce(function (a, b) { return a + b; }, 0);
-      return '<div class="glc-row"><span>' + esc(x.question) + '<small>' + esc(x.status) + ' · ' + tot + ' votes</small></span>'
-        + (x.status === 'live' ? '<button class="glc-btn red sm" data-glc-poll="close:' + x.id + '">Close</button>' : '<button class="glc-btn sm" data-glc-poll="open:' + x.id + '">Show on stream</button>')
-        + '<button class="glc-btn ghost sm" data-glc-poll="delete:' + x.id + '">✕</button></div>';
-    }).join('') : '<p class="glc-note">No polls yet.</p>';
-    return '<div class="glc-grid"><div class="glc-box"><h4>Questions</h4>' + q
-      + '<div class="glc-f" style="margin-top:10px"><input class="glc-in w" style="flex:1;width:auto" maxlength="500" placeholder="Add your own question to the queue" data-glc-qtext><button class="glc-btn sm" data-glc-qadd>Add</button></div></div>'
-      + '<div class="glc-box"><h4>Polls</h4>' + p
-      + '<div style="margin-top:10px"><input class="glc-in" maxlength="140" placeholder="Poll question" data-glc-pq><input class="glc-in" style="margin-top:7px" placeholder="Answers, separated by commas (2–6)" data-glc-pc><button class="glc-btn sm" style="margin-top:8px" data-glc-padd>Create poll</button></div>'
-      + (ctl.msg && ctl.tab === 'qa' ? '<p class="glc-note bad">' + esc(ctl.msg) + '</p>' : '') + '</div></div>';
-  }
-
-  function glcBoostTab() {
-    var b = ctl.boost;
-    if (b === null) { return '<div class="glc-box"><p class="glc-note">Loading…</p></div>'; }
-    var open = b && b.open;
-    var left = open ? Math.max(0, Math.round((b.endsAt * 1000 - Date.now()) / 60000)) : 0;
-    var board = (b && b.board || []).map(function (r, i) { return '<div class="glc-row"><span>' + (i + 1) + '. ' + esc(r.name) + '<small>' + r.shares + ' shares · ' + r.clicks + ' clicks</small></span><b>' + r.lb + ' LB</b></div>'; }).join('') || '<p class="glc-note">No shares yet this round.</p>';
-    return '<div class="glc-grid"><div class="glc-box"><h4>Boost round</h4>'
-      + (open ? '<p class="glc-big">' + left + ' min left</p><p class="glc-note">Viewers earn ' + b.perShare + ' Loop Bucks per share; the top sharer wins ' + b.winnerBonus + '.</p><button class="glc-btn red" data-glc-boost="close">End round now</button>'
-        : '<p class="glc-note" style="margin-top:0">Viewers share your stream and earn Loop Bucks for real clicks. Great when your room is growing.' + (b && b.winnerName ? ' Last winner: <b>' + esc(b.winnerName) + '</b>.' : '') + '</p>'
-          + '<div class="glc-f">Length <input class="glc-in" type="number" min="1" max="120" value="10" data-glc-bm> min · per share <input class="glc-in" type="number" min="0" max="5000" value="250" data-glc-bp> LB · winner <input class="glc-in" type="number" min="0" max="100000" value="5000" data-glc-bw> LB</div><button class="glc-btn" data-glc-boost="open">Start round</button>')
-      + (ctl.msg && ctl.tab === 'boost' ? '<p class="glc-note bad">' + esc(ctl.msg) + '</p>' : '') + '</div><div class="glc-box"><h4>Leaderboard</h4>' + board + '</div></div>';
-  }
-
-  function glcMoneyTab() {
-    var m = (ctl.st && ctl.st.money) || { n: 0, lb: 0, recent: [] };
-    var rows = (m.recent || []).map(function (r) { return '<div class="glc-row"><span><b>' + esc(r.name) + '</b> · ' + r.loop_bucks + ' LB<small>' + esc(r.message || 'No message') + ' · ' + glcWhen(r.at) + '</small></span></div>'; }).join('') || '<p class="glc-note">No Super Chats yet for this stream. Viewers send them from the chat box; voice ones are recorded for you to play or decline in the voice dock below.</p>';
-    return '<div class="glc-grid"><div class="glc-box"><h4>This stream</h4><p class="glc-big">' + m.lb + ' <span style="font-size:14px;color:#7e92a8">Loop Bucks</span></p><p class="glc-note" style="margin-top:0">' + m.n + ' Super Chat' + (m.n === 1 ? '' : 's') + '. Levels, prices and voice rules are set in Monetization above.</p></div>'
-      + '<div class="glc-box"><h4>Latest</h4>' + rows + '</div></div>';
-  }
-
-  function glcGroupsTab() {
-    var gs = (ctl.st && ctl.st.groups) || [];
-    if (!gs.length) { return '<div class="glc-box"><p class="glc-note">You are not in any groups yet. Groups you own or join appear here so you can bring them into the stream.</p></div>'; }
-    return '<div class="glc-box"><h4>Your groups</h4>' + gs.map(function (g) {
-      var ch = ctl.chan[g.id] || [], best = ch.filter(function (c) { return c.live; })[0] || ch[0];
-      return '<div class="glc-row"><span><b>' + esc(g.name) + '</b> <span class="glc-pill' + (g.owned ? ' g' : '') + '">' + esc(String(g.role).toUpperCase()) + '</span>'
-        + '<small>' + (ch.length ? 'Posts to #' + esc(best.name) : 'You can read here but not post announcements') + '</small></span>'
-        + (ch.length ? '<button class="glc-btn sm" data-glc-gann="' + best.id + '">Announce stream</button>' : '') + '<a class="glc-btn ghost sm" style="text-decoration:none" href="' + esc(g.url) + '" target="_blank" rel="noopener">Open</a></div>';
-    }).join('') + (ctl.msg && ctl.tab === 'groups' ? '<p class="glc-note ' + (/^✓/.test(ctl.msg) ? 'ok' : 'bad') + '">' + esc(ctl.msg) + '</p>' : '') + '<p class="glc-note">Announcing posts your stream title and watch link in the group channel, as you. Members see it instantly.</p></div>';
-  }
-
-  function glcOrbitTab() {
-    var o = ctl.orbit;
-    if (o === null) { return '<div class="glc-box"><p class="glc-note">Loading…</p></div>'; }
-    return '<div class="glc-box"><h4>Watch-page orbit · ' + o.length + ' / 5</h4>'
-      + (o.length ? '<div class="glc-orb">' + o.map(function (m, i) {
-        return '<figure><img alt="" src="' + esc(m.img) + '">' + (m.gif ? '<span class="glc-pill g" style="align-self:flex-start">GIF</span>' : '')
-          + '<input class="glc-in" placeholder="Caption" maxlength="80" value="' + esc(m.cap) + '" data-glc-oc="' + i + '"><input class="glc-in" placeholder="Link (https://)" value="' + esc(m.link) + '" data-glc-ol="' + i + '">'
-          + '<button class="glc-btn red sm" data-glc-orm="' + i + '">Remove</button></figure>';
-      }).join('') + '</div>' : '<p class="glc-note" style="margin-top:0">Nothing here yet. Photos and GIFs you add rotate on your watch page under “From the host”.</p>')
-      + '<div class="glc-f"><input type="file" accept="image/*" data-glc-ofile' + (o.length >= 5 ? ' disabled' : '') + '> <button class="glc-btn" data-glc-osave>Save captions &amp; links</button></div>'
-      + (ctl.orbitMsg ? '<p class="glc-note ' + (/^✓/.test(ctl.orbitMsg) ? 'ok' : '') + '">' + esc(ctl.orbitMsg) + '</p>' : '') + '<p class="glc-note">Up to 5. Animated GIFs play. Full image is always shown, uncropped.</p></div>';
-  }
-
-  function paintControl(keepScroll) {
-    paintMiniQa();
-    var root = document.querySelector('[data-glc]');
-    if (!root) { return; }
-    var body = root.querySelector('[data-glc-body]');
-    if (!ctl.st) { return; }
-    /* never repaint under a control the creator is typing in */
-    var ae = document.activeElement;
-    if (ae && root.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.type !== 'checkbox' && ae.type !== 'file' && keepScroll !== 'force') { return; }
-    /* a picked-but-unsent emote file must survive the 12 s refresh */
-    if (ctl.tab === 'emotes' && keepScroll !== 'force') { var pf = document.querySelector('[data-glc-emo-file]'), pn = document.querySelector('[data-glc-emo-name]'); if ((pf && pf.files && pf.files.length) || (pn && pn.value)) { return; } }
-    var tab = ctl.tab === 'promote' ? glcPromoTab() : ctl.tab === 'qa' ? glcQaTab() : ctl.tab === 'boost' ? glcBoostTab() : ctl.tab === 'money' ? glcMoneyTab() : ctl.tab === 'groups' ? glcGroupsTab() : ctl.tab === 'emotes' ? glcEmotesTab() : glcOrbitTab();
-    body.innerHTML = glcMoves() + glcTabs() + tab;
-  }
-
-  function miniQaMarkup() {
-    glcCss();
-    return '<section class="cs-card glc" data-glc-mini><h3 style="margin-bottom:8px">Questions waiting <span class="glc-pill" data-glc-mq-n style="margin-left:6px">0</span></h3><div data-glc-mq-body class="glc-note" style="margin:0">Loading…</div></section>';
-  }
-  function paintMiniQa() {
-    var box = document.querySelector('[data-glc-mq-body]');
-    if (!box) { return; }
-    var all = (ctl.qa || []).filter(function (q) { return q.status !== 'answered'; }), qs = all.slice(0, 4);
-    var n = document.querySelector('[data-glc-mq-n]'); if (n) { n.textContent = all.length; }
-    box.innerHTML = qs.length ? qs.map(function (x) {
-      return '<div class="glc-row"><span>' + (x.pinned ? '📌 ' : '') + esc(x.body) + '<small>' + esc(x.from || 'Viewer') + ' · ' + (x.upvotes || 0) + ' ▲</small></span><button class="glc-btn sm" data-glc-qa="answer:' + x.id + '">Answered</button></div>';
-    }).join('') : (ctl.qa === null ? 'Loading…' : 'No questions waiting.');
-  }
-
-  /* Channel emotes: up to 25 per channel (server-side limit). Only Premium members of the channel can use them in chat. */
-  function glcEmo(t) {
-    if (typeof ctl === 'undefined' || !ctl || !ctl.emMap || !t || t.indexOf(':') < 0) { return t; }
-    return t.replace(/:([a-z0-9_]{2,24}):/gi, function (all, n) {
-      var u = ctl.emMap[String(n).toLowerCase()];
-      return u ? '<img src="' + esc(u) + '" alt=":' + esc(n) + ':" title=":' + esc(n) + ':" style="height:1.7em;width:auto;max-width:5em;vertical-align:-.45em">' : all;
-    });
-  }
-  function glcEmoLoad() {
-    return api('/wp-json/sml-emotes/v1/mine').then(function (d) {
-      ctl.em = d; ctl.emMap = {};
-      (d.emotes || []).forEach(function (e) { ctl.emMap[String(e.name).toLowerCase()] = e.url; });
-      paintControl(true); renderCreatorChat();
-    }).catch(function (e) { ctl.em = { emotes: [], used: 0, limit: 25, error: (e && e.message) || 'Emotes are unavailable.' }; paintControl(true); });
-  }
-  function glcEmotesTab() {
-    var d = ctl.em;
-    if (d === null) { return '<div class="glc-box"><p class="glc-note">Loading…</p></div>'; }
-    if (d.error) { return '<div class="glc-box"><p class="glc-note bad">' + esc(d.error) + '</p></div>'; }
-    var full = d.used >= d.limit;
-    return '<div class="glc-box"><h4>Channel emotes · ' + d.used + ' / ' + d.limit + '</h4>'
-      + (d.emotes.length ? '<div class="glc-orb">' + d.emotes.map(function (e) {
-        return '<figure><img alt=":' + esc(e.name) + ':" src="' + esc(e.url) + '" style="height:64px"><span style="font-size:12px;color:#dbe6f2;text-align:center">:' + esc(e.name) + ':</span><button class="glc-btn red sm" data-glc-emo-rm="' + e.id + '">Remove</button></figure>';
-      }).join('') + '</div>' : '<p class="glc-note" style="margin-top:0">No emotes yet. Add up to ' + d.limit + ' — viewers type <b>:name:</b> in chat to use one.</p>')
-      + '<div class="glc-f"><input class="glc-in" style="width:150px" maxlength="24" placeholder="name (e.g. pog)" data-glc-emo-name' + (full ? ' disabled' : '') + '>'
-      + '<input type="file" accept="image/png,image/gif,image/webp" data-glc-emo-file' + (full ? ' disabled' : '') + '> <button class="glc-btn" data-glc-emo-add' + (full ? ' disabled' : '') + '>Add emote</button></div>'
-      + (ctl.emMsg ? '<p class="glc-note ' + (/^✓/.test(ctl.emMsg) ? 'ok' : 'bad') + '">' + esc(ctl.emMsg) + '</p>' : '')
-      + '<p class="glc-note">PNG, GIF (animated is fine) or WebP, up to ' + d.max_kb + ' KB and ' + d.max_px + ' px. <b>Only your Premium members can use your emotes in chat</b>; everyone else sees them but cannot send them.'
-      + (d.premium_groups ? '' : ' You have no Premium group yet, so for now only you can use them.') + '</p></div>';
-  }
-
-  function glcSetTab(tab) { ctl.tab = tab; ctl.msg = ''; glcTabLoad(tab); paintControl('force'); }
-
-  function glcPayload(dry) {
-    var f = ctl.form, accounts = Object.keys(f.accounts || {}).filter(function (k) { return f.accounts[k]; }).map(Number);
-    var chans = Object.keys(f.channels || {}).filter(function (k) { return f.channels[k]; }).map(Number);
-    var body = { stream: glcStreamId(), kind: f.kind, text: f.text, accounts: accounts, network: !!f.network, group_channels: chans, when: f.when };
-    if (f.when === 'at') { body.at = f.at ? new Date(f.at).toISOString() : ''; }
-    if (f.when === 'before') { body.minutes = Number(f.minutes) || 30; }
-    if (f.when === 'milestone') { body.min_viewers = Number(f.minv) || 25; }
-    if (f.when !== 'milestone' && Number(f.every) > 0) { body.every = Number(f.every); body.runs = Number(f.runs) || 3; }
-    if (f.kind === 'update' || f.kind === 'milestone') { body.only_live = true; }
-    return body;
-  }
-
-  function glcDo(promise, okMsg, tab) {
-    return promise.then(function () { ctl.msg = okMsg || ''; }).catch(function (e) { ctl.msg = (e && e.message) || 'That did not work.'; }).then(function () { paintControl('force'); if (tab) { glcTabLoad(tab); } });
-  }
-
-  function glcClick(e) {
-    var t = e.target.closest ? e.target.closest('[data-glc] button, [data-glc] input[type=checkbox], [data-glc] a, [data-glc-mini] button') : null;
-    if (!t) { return; }
-    var a = function (n) { return t.getAttribute(n); }, f = ctl.form;
-    if (a('data-glc-tab')) { glcSetTab(a('data-glc-tab')); return; }
-    if (a('data-glc-move') !== null) {
-      var mv = (ctl.moves || [])[Number(a('data-glc-move'))]; if (!mv) { return; }
-      var act = mv.act || {};
-      if (act.type === 'tab') { glcSetTab(act.tab); }
-      else if (act.type === 'promo') { glcFormInit(); f = ctl.form; f.kind = act.kind; f.when = 'now'; ctl.tab = 'promote'; ctl.msg = ''; ctl.prev = null; paintControl('force'); }
-      else if (act.type === 'countdown') { glcFormInit(); f = ctl.form; f.kind = 'soon'; f.when = 'before'; f.minutes = 30; f.every = 0; ctl.tab = 'promote'; ctl.msg = 'Pick where it goes, then press Schedule. Add a second one at 10 minutes for a stronger push.'; ctl.prev = null; paintControl('force'); }
-      return;
-    }
-    if (a('data-glc-kind')) { f.kind = a('data-glc-kind'); if (f.kind === 'milestone' && f.when === 'now') { f.when = 'milestone'; } if (f.kind === 'soon' && f.when === 'now' && draft.live && draft.live.scheduled_at) { f.when = 'before'; } ctl.prev = null; paintControl('force'); return; }
-    if (a('data-glc-when')) { f.when = a('data-glc-when'); ctl.prev = null; paintControl('force'); return; }
-    if (a('data-glc-acc')) { f.accounts[a('data-glc-acc')] = t.checked; return; }
-    if (t.hasAttribute('data-glc-net')) { f.network = t.checked; return; }
-    if (a('data-glc-chan')) { f.channels[a('data-glc-chan')] = t.checked; return; }
-    if (t.hasAttribute('data-glc-wrap')) {
-      var wp = glcPayload(false);
-      api(glcBase() + '/wrap-setting', { method: 'POST', json: { on: t.checked, accounts: wp.accounts, network: wp.network, group_channels: wp.group_channels } })
-        .then(function (d) { if (ctl.st) { ctl.st.wrap = d.wrap; } ctl.msg = d.wrap && d.wrap.on ? '✓ Wrap-up post is on for this selection.' : '✓ Wrap-up post is off.'; })
-        .catch(function (er) { t.checked = false; ctl.msg = er.message; }).then(function () { paintControl('force'); });
-      return;
-    }
-    if (t.hasAttribute('data-glc-preview')) {
-      var pl = glcPayload(true);
-      if (!pl.accounts.length) { ctl.msg = 'Pick at least one connected account to preview.'; paintControl('force'); return; }
-      ctl.msg = 'Building preview…'; paintControl('force');
-      api(glcBase() + '/preview', { method: 'POST', json: pl }).then(function (d) { ctl.prev = d.previews || []; ctl.msg = ctl.prev.length ? '' : 'Nothing to preview for those accounts.'; }).catch(function (er) { ctl.msg = er.message; }).then(function () { paintControl('force'); });
-      return;
-    }
-    if (t.hasAttribute('data-glc-send')) {
-      var body = glcPayload(false);
-      if (!body.accounts.length && !body.network && !body.group_channels.length) { ctl.msg = 'Pick at least one place to post.'; paintControl('force'); return; }
-      if (body.when === 'now' && !window.confirm('Post to ' + (body.accounts.length + (body.network ? 1 : 0) + body.group_channels.length) + ' place(s) right now?')) { return; }
-      t.disabled = true;
-      api(glcBase() + '/promo', { method: 'POST', json: body }).then(function () { ctl.msg = body.when === 'now' ? '✓ Sent to the queue — it goes out in a moment.' : '✓ Scheduled.'; ctl.prev = null; pollControl(); })
-        .catch(function (er) { ctl.msg = er.message; }).then(function () { paintControl('force'); });
-      return;
-    }
-    if (a('data-glc-cancel')) { api(glcBase() + '/promo/' + a('data-glc-cancel') + '/cancel', { method: 'POST' }).then(function () { pollControl(); }); return; }
-    if (a('data-glc-qa')) { var qp = a('data-glc-qa').split(':'); glcDo(api('/wp-json/sml-engage/v1/qa/' + qp[1] + '/' + qp[0], { method: 'POST' }), '', 'qa'); return; }
-    if (t.hasAttribute('data-glc-qadd')) { var qi = document.querySelector('[data-glc-qtext]'); if (qi && qi.value.trim()) { glcDo(api('/wp-json/sml-engage/v1/qa', { method: 'POST', json: { body: qi.value.trim() } }), '', 'qa'); } return; }
-    if (a('data-glc-poll')) { var pp = a('data-glc-poll').split(':'); glcDo(api('/wp-json/sml-engage/v1/polls/' + pp[1] + '/' + pp[0], { method: 'POST' }), '', 'qa'); return; }
-    if (t.hasAttribute('data-glc-padd')) {
-      var pq = document.querySelector('[data-glc-pq]').value.trim(), pc = document.querySelector('[data-glc-pc]').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-      glcDo(api('/wp-json/sml-engage/v1/polls', { method: 'POST', json: { question: pq, choices: pc } }), '', 'qa'); return;
-    }
-    if (a('data-glc-boost') === 'open') {
-      var q = function (s) { return Number(document.querySelector(s).value) || 0; };
-      glcDo(api('/wp-json/sml-lw/v1/boost/open', { method: 'POST', json: { handle: glcHandle(), minutes: q('[data-glc-bm]'), per_share: q('[data-glc-bp]'), winner: q('[data-glc-bw]') } }), '', 'boost'); return;
-    }
-    if (a('data-glc-boost') === 'close') { if (window.confirm('End the Boost round now and pay the winner?')) { glcDo(api('/wp-json/sml-lw/v1/boost/close', { method: 'POST', json: { handle: glcHandle() } }), '', 'boost'); } return; }
-    if (a('data-glc-gann')) {
-      if (!window.confirm('Post your stream link in this group now?')) { return; }
-      api(glcBase() + '/promo', { method: 'POST', json: { stream: glcStreamId(), kind: (draft.live && draft.live.status === 'scheduled') ? 'soon' : 'start', text: '', accounts: [], group_channels: [Number(a('data-glc-gann'))], when: 'now' } })
-        .then(function () { ctl.msg = '✓ Announced.'; pollControl(); }).catch(function (er) { ctl.msg = er.message; }).then(function () { paintControl('force'); });
-      return;
-    }
-    if (t.hasAttribute('data-glc-emo-add')) {
-      var en = document.querySelector('[data-glc-emo-name]'), ef = document.querySelector('[data-glc-emo-file]');
-      if (!en || !ef || !ef.files || !ef.files[0]) { ctl.emMsg = 'Pick an image first.'; paintControl('force'); return; }
-      var efd = new FormData(); efd.append('name', en.value); efd.append('file', ef.files[0]);
-      ctl.emMsg = 'Uploading…'; paintControl('force');
-      api('/wp-json/sml-emotes/v1/upload', { method: 'POST', body: efd })
-        .then(function () { ctl.emMsg = '✓ Added.'; return glcEmoLoad(); })
-        .catch(function (er) { ctl.emMsg = er.message || 'Upload failed.'; paintControl('force'); });
-      return;
-    }
-    if (a('data-glc-emo-rm')) {
-      if (!window.confirm('Remove this emote? Old chat messages using it will show the plain text.')) { return; }
-      api('/wp-json/sml-emotes/v1/' + a('data-glc-emo-rm'), { method: 'DELETE' }).then(function () { ctl.emMsg = ''; return glcEmoLoad(); }).catch(function (er) { ctl.emMsg = er.message; paintControl('force'); });
-      return;
-    }
-    if (a('data-glc-orm') !== null) { var om = ctl.orbit[Number(a('data-glc-orm'))]; if (om && window.confirm('Remove this image from your orbit?')) { glcDo(api('/wp-json/wp/v2/media/' + om.id, { method: 'POST', json: { title: 'orbit-removed-' + Date.now() } }), '', 'orbit'); } return; }
-    if (t.hasAttribute('data-glc-osave')) {
-      ctl.orbit.forEach(function (m, i) {
-        var c = document.querySelector('[data-glc-oc="' + i + '"]'), l = document.querySelector('[data-glc-ol="' + i + '"]');
-        if (c) { m.cap = c.value; } if (l) { m.link = l.value.trim(); }
-      });
-      Promise.all(ctl.orbit.map(function (m) { return api('/wp-json/wp/v2/media/' + m.id, { method: 'POST', json: { caption: m.cap || '', description: /^https:\/\//.test(m.link) ? m.link : '' } }); }))
-        .then(function () { ctl.orbitMsg = '✓ Saved.'; }).catch(function () { ctl.orbitMsg = 'Save failed — check your connection.'; }).then(function () { paintControl('force'); });
-      return;
-    }
-  }
-
-  function glcInput(e) {
-    var t = e.target; if (!t || !t.closest || !t.closest('[data-glc]')) { return; }
-    var k = t.getAttribute('data-glc-f');
-    if (k && ctl.form) { ctl.form[k] = t.value; ctl.prev = null; }
-  }
-
-  function glcFile(e) {
-    var t = e.target; if (!t || !t.hasAttribute || !t.hasAttribute('data-glc-ofile')) { return; }
-    var file = t.files && t.files[0]; if (!file) { return; }
-    if (ctl.orbit && ctl.orbit.length >= 5) { ctl.orbitMsg = '5 is the max — remove one first.'; paintControl('force'); return; }
-    if (!/^image\//.test(file.type)) { ctl.orbitMsg = 'Images and GIFs only.'; paintControl('force'); return; }
-    if (file.size > 8 * 1024 * 1024) { ctl.orbitMsg = 'Keep it under 8 MB.'; paintControl('force'); return; }
-    ctl.orbitMsg = 'Uploading…'; paintControl('force');
-    var fd = new FormData(); fd.append('file', file);
-    fetch('/wp-json/wp/v2/media', { method: 'POST', credentials: 'same-origin', headers: { 'X-WP-Nonce': cfg.nonce }, body: fd })
-      .then(function (r) { return r.json(); })
-      .then(function (j) {
-        if (!j || !j.id) { throw new Error((j && j.message) || 'Upload failed.'); }
-        return api('/wp-json/wp/v2/media/' + j.id, { method: 'POST', json: { title: 'sml-orbit-' + glcHandle() + '-' + Date.now() } });
-      })
-      .then(function () { ctl.orbitMsg = '✓ Added.'; glcOrbitLoad(); })
-      .catch(function (er) { ctl.orbitMsg = er.message || 'Upload failed.'; paintControl('force'); });
-  }
-
-  if (!window.__glcBound) {
-    window.__glcBound = true;
-    document.addEventListener('click', glcClick);
-    document.addEventListener('input', glcInput);
-    document.addEventListener('change', function (e) { glcInput(e); glcFile(e); });
-  }
-
-  function studioUrl(row) {
-    var u = String((row && row.watch_url) || '');
-    var m = u.match(/\/live\/([^\/?#]+)\/([^\/?#]+)/);
-    if (m) { return '/go-live/' + m[1] + '/' + m[2] + '/'; }
-    var id = String((row && row.id) || '');
-    return id && /^[A-Za-z0-9]{8,32}$/.test(id) ? '/go-live/' + encodeURIComponent((row && row.handle) || watchChatHandle() || 'me') + '/' + id + '/' : '/go-live/';
-  }
-
-  function studioNav() {
-    return '<nav class="gl-studionav" style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 14px;font-size:12.5px">'
-      + '<a style="color:#7e92a8;text-decoration:none" href="/creator-studio/?tab=live">&larr; All streams</a>'
-      + '<a style="color:#7e92a8;text-decoration:none" href="/go-live/">+ New stream</a>'
-      + (draft.live && draft.live.status !== 'ended' ? '<a style="color:#22d3a0;text-decoration:none" href="#gl-live-chat">Live chat &darr;</a>' : '')
-      + (draft.live && draft.live.watch_url ? '<a style="color:#2b6cff;text-decoration:none" href="' + esc(draft.live.watch_url) + '" target="_blank" rel="noopener">Open watch page &nearr;</a>' : '') + '</nav>';
-  }
-
   function stepLiveDashboard() {
-    if (draft.live && draft.live.status === 'ended') {
-      return (routeMode ? studioNav() : '') + '<div class="gl-live-banner"><span class="gl-live-dot" style="background:#7e92a8;box-shadow:none"></span><div><b>STREAM ENDED</b><span style="display:block">' + esc(draft.title) + '</span></div></div>'
-        + insightsMarkup();
-    }
     if (draft.live && draft.live.status === 'scheduled') {
     var scheduled = !!(draft.live && draft.live.status === 'scheduled');
     var startLabel = scheduledStartLabel(draft.live && draft.live.scheduled_at);
-    return (routeMode ? studioNav() : '') + '<div class="gl-live-banner"><span class="gl-live-dot"></span>'
+    return '<div class="gl-live-banner"><span class="gl-live-dot"></span>'
       + '<div><b>' + (scheduled ? 'WATCH PAGE OPEN' : 'LIVE') + '</b><span style="display:block">' + esc(draft.title) + '</span></div>'
-      + '' + (scheduled ? '<button class="cs-btn cs-btn-gold" style="margin-left:auto" data-startsched>Go Live Now ' + icon('rocket', 18) + '</button>' : '') + '<button class="cs-btn" style="' + (scheduled ? '' : 'margin-left:auto;') + 'border-color:rgba(255,86,110,.4);color:#ff566e" data-endlive>' + icon('stop', 17) + (scheduled ? 'Cancel scheduled stream' : 'Close Watch Page') + '</button></div>'
+      + '<button class="cs-btn" style="margin-left:auto;border-color:rgba(255,86,110,.4);color:#ff566e" data-endlive>' + icon('stop', 17) + (scheduled ? 'Cancel scheduled stream' : 'Close Watch Page') + '</button></div>'
       + '<section class="cs-card" style="margin-top:18px"><h3 style="margin-bottom:14px">' + (scheduled ? 'Scheduled stream' : 'Live status') + '</h3><div class="gl-live-stats">'
       + '<div class="gl-stat"><small>' + icon('clock', 14) + (scheduled ? 'Scheduled for' : 'Opened') + '</small><b data-live="scheduled" style="font-size:16px;line-height:1.35">' + esc(startLabel) + '</b></div>'
       + '<div class="gl-stat"><small>' + icon('chat', 14) + 'Shared chat</small><b style="font-size:16px">Open now</b></div>'
       + '<div class="gl-stat"><small>' + icon('cam', 14) + 'Video</small><b style="font-size:16px">' + (scheduled ? 'Waiting to start' : 'Check Watch Page') + '</b></div>'
       + '</div>'
       + '<div class="cs-hint" style="margin-top:14px">Your Watch Page is available now. It shows your thumbnail or GIF until the real stream reports live; this control does not pretend the video is live before then.</div></section>'
-      + controlMarkup() + insightsMarkup();
+      + creatorChatMarkup();
     }
 
     var elapsed = liveStats.startedAt ? Math.floor((Date.now() - liveStats.startedAt) / 1000) : 0;
-    return (routeMode ? studioNav() : '') + '<div class="gl-live-banner"><span class="gl-live-dot"></span>'
+    return '<div class="gl-live-banner"><span class="gl-live-dot"></span>'
       + '<div><b>LIVE</b><span style="display:block">' + esc(draft.title) + '</span></div>'
       + '<button class="cs-btn" style="margin-left:auto;border-color:rgba(255,86,110,.4);color:#ff566e" data-endlive>' + icon('stop', 17) + 'End stream</button></div>'
       + '<section class="cs-card" style="margin-top:18px"><h3 style="margin-bottom:14px">Live stats</h3><div class="gl-live-stats">'
       + '<div class="gl-stat"><small>' + icon('clock', 14) + 'Elapsed</small><b data-live="elapsed">' + clock(elapsed) + '</b></div>'
       + '<div class="gl-stat"><small>' + icon('users', 14) + 'Viewers</small><b data-live="viewers">' + compact(liveStats.viewers) + '</b></div>'
-      + '<div class="gl-stat"><small>' + icon('signal', 14) + 'Health</small><b>' + healthScore() + '%</b></div>'
+      + '<div class="gl-stat"><small>' + icon('cam', 14) + 'Video</small><b data-live="video" style="font-size:16px">' + (appLive() ? 'Encoder connected' : 'Waiting for your app') + '</b></div>'
       + '</div>'
-      + (Number(draft.groupId)
-        ? '<div class="cs-hint" style="margin-top:14px">Your live room is open in <b>' + esc(groupName()) + '</b>. '
-          + '<a style="color:#2b6cff" href="' + esc(cfg.groupsUrl) + '">Open the group</a> to see chat and viewers.</div>'
-        : '<div class="cs-hint" style="margin-top:14px">You are live on your Watch Page — no host group. '
-          + '<a style="color:#2b6cff" href="' + esc(watchPageUrl()) + '" target="_blank" rel="noopener">Open your Watch Page</a> to see what viewers see.</div>')
-      + '</section>' + controlMarkup() + insightsMarkup();
+      + '<div data-conn style="margin-top:14px">' + connMarkup() + '</div>'
+      + '<div class="cs-hint" style="margin-top:14px">Your Watch Page is open: <a style="color:#2b6cff" href="' + esc(watchPageUrl()) + '" target="_blank" rel="noopener">' + esc(watchPageUrl()) + '</a>.'
+      + (Number(draft.groupId) ? ' It is also announced in <b>' + esc(groupName()) + '</b>.' : '') + ' To stop, press End stream here, then Stop Streaming in your app.</div></section>' + creatorChatMarkup();
   }
 
   function groupName() {
@@ -2476,20 +1940,18 @@ if (!function_exists('sml_gl_script')) {
   }
 
   function readiness() {
-    var t = trackInfo();
     var scheduled = draft.schedule === 'later';
     var rows = [
-      { label: 'Stream title added', ok: !!draft.title.trim() },
-      /* informational only: a host group is optional, so this row can never block Go Live or Schedule */
-      { label: Number(draft.groupId) ? 'Host group selected' : 'No host group — Watch Page only', ok: true, note: groupName() || '' },
-      { label: 'Public Watch Page handle available', ok: !!watchChatHandle(), note: watchChatHandle() ? '@' + watchChatHandle() : 'Set this in your profile first' }
+      { key: 'title', label: 'Your stream has a title', ok: !!draft.title.trim(), note: draft.title.trim() ? '' : 'Add one on step 1', fix: 0 },
+      { key: 'handle', label: 'Your Watch Page is set up', ok: !!watchChatHandle(), note: watchChatHandle() ? '@' + watchChatHandle() : 'Set a public handle in your profile first', href: cfg.profileUrl || '' }
     ];
     if (scheduled) {
-      rows.push({ label: 'Future start date and time selected', ok: !!(draft.scheduleDate && draft.scheduleTime) });
-      rows.push({ label: 'Thumbnail or GIF uploaded', ok: !!draft.thumbUrl, note: draft.thumbUrl ? '' : 'Viewers see this before video starts' });
+      var when = Date.parse(scheduledStartInput());
+      rows.push({ key: 'when', label: 'A start date and time in the future', ok: !!(draft.scheduleDate && draft.scheduleTime && when > Date.now()), note: draft.scheduleDate && draft.scheduleTime ? (when > Date.now() ? '' : 'That time has already passed') : 'Pick both on step 3', fix: 2 });
+      rows.push({ key: 'thumb', label: 'A cover picture', ok: !!draft.thumbUrl, note: draft.thumbUrl ? '' : 'People see this until your video starts', fix: 2 });
     } else {
-      rows.push({ label: 'Camera and microphone running', ok: !!(t && t.videoOk && t.audioOk), note: stream ? '' : 'Preview off' });
-      rows.push({ label: 'Connection is good enough', ok: netInfo().ok !== false });
+      /* never a wall: the page and chat can open first and the video joins when the app starts */
+      rows.push({ key: 'app', label: 'Your streaming app is sending video', ok: appLive(), soft: true, note: appLive() ? '' : 'Not yet. You can still go live now: your page opens and the video appears when you press Start Streaming in your app.', fix: 1, fixLabel: 'Connect' });
     }
     return rows;
   }
@@ -2519,8 +1981,10 @@ if (!function_exists('sml_gl_script')) {
   }
 
   function scheduleWatchPage() {
-    var blocked = readiness().filter(function (r) { return !r.ok; });
-    if (blocked.length) { window.alert(blocked[0].label + ' is still needed.'); return; }
+    var blocked = readiness().filter(function (r) { return !r.ok && !r.soft; });
+    if (blocked.length) { say('Still needed: ' + blocked[0].label + '.'); return; }
+    if (goBusy) { return; }
+    goBusy = true; render();
 
     api(scheduledLiveEndpoint(), {
       method: 'POST',
@@ -2544,23 +2008,27 @@ if (!function_exists('sml_gl_script')) {
       // Dashboard. Do not preserve its title, description, thumbnail, date or
       // options as the next Go Live draft.
       markFreshSetupRequired();
+      goBusy = false;
       render();
       startCreatorChat();
       startPolling();
     }).catch(function (error) {
-      window.alert('Could not open the scheduled Watch Page: ' + error.message);
+      goBusy = false; render();
+      say('Could not open the scheduled Watch Page: ' + error.message);
     });
   }
 
   function goLive() {
     if (draft.schedule === 'later') { scheduleWatchPage(); return; }
-    var blocked = readiness().filter(function (r) { return !r.ok; });
-    if (blocked.length) { window.alert(blocked[0].label + ' is still needed.'); return; }
+    var blocked = readiness().filter(function (r) { return !r.ok && !r.soft; });
+    if (blocked.length) { say('Still needed: ' + blocked[0].label + '.'); return; }
+    if (goBusy) { return; }
+    goBusy = true; render();
 
     api(cfg.liveStartEndpoint, {
       method: 'POST',
       json: {
-        group_id: Number(draft.groupId),
+        group_id: Number(draft.groupId) || 0,
         kind: draft.scene === 'screen' ? 'screen' : 'video',
         title: draft.title,
         description: draft.description,
@@ -2572,108 +2040,71 @@ if (!function_exists('sml_gl_script')) {
       draft.live = payload.room || payload || {};
       liveStats.startedAt = Date.now();
       liveStats.viewers = 0;
+      goBusy = false;
+      draft.step = LAST;
       save();
       render();
       syncRoomMonetization();
       startCreatorChat();
       startPolling();
     }).catch(function (error) {
-      window.alert('Could not start the live room: ' + error.message);
+      goBusy = false; render();
+      say('Could not go live: ' + error.message);
     });
   }
 
-  /* Start the stream this studio page is about (a scheduled one): make it the current record so the live lifecycle flips THIS one, then start. */
-  function startScheduled() {
-    var row = draft.live;
-    if (!row || row.status !== 'scheduled') { return; }
-    var btn = document.querySelector('[data-startsched]');
-    if (btn) { btn.disabled = true; }
-    api('/wp-json/sml-live-control/v1/arm', { method: 'POST', json: { stream: row.id } })
-      .then(function () {
-        return api(cfg.liveStartEndpoint, { method: 'POST', json: {
-          group_id: Number(draft.groupId) || 0, kind: draft.scene === 'screen' ? 'screen' : 'video', title: draft.title, description: draft.description,
-          ticker: draft.ticker, tickers: [draft.ticker].concat(draft.related || []).filter(Boolean), visibility: draft.audience } });
-      })
-      .then(function (payload) {
-        return api(scheduledLiveEndpoint() + '?_=' + Date.now()).then(function (p) {
-          var fresh = (p.streams || []).filter(function (s) { return s.id === row.id; })[0];
-          draft.live = fresh && fresh.status === 'live' ? fresh : Object.assign({}, payload && payload.room || {}, row, { status: 'live' });
-          liveStats.startedAt = Date.now(); liveStats.viewers = 0;
-          save(); render(); syncRoomMonetization(); startPolling();
-        });
-      })
-      .catch(function (error) { if (btn) { btn.disabled = false; } window.alert('Could not start the stream: ' + error.message); });
-  }
-
-  function applyRouteRow(row) {
-    draft = defaults();
-    draft.title = row.title || ''; draft.description = row.description || ''; draft.ticker = String(row.ticker || '').toUpperCase();
-    draft.thumbUrl = row.thumbnail_url || ''; draft.audience = row.visibility || 'public'; draft.step = 4;
-    draft.schedule = row.status === 'scheduled' ? 'later' : 'now';
-    draft.live = row;
-    liveStats.startedAt = Date.parse(row.scheduled_at || '') || Date.now();
-    if (row.status === 'live') { startPolling(); }
-    if (draft.ticker) { loadQuote(draft.ticker); }
-    if (window.history && history.replaceState) {
-      var want = studioUrl(row);
-      if (want !== '/go-live/' && want !== window.location.pathname) { history.replaceState(null, '', want + window.location.search + window.location.hash); }
-    }
-  }
-
-  /* /go-live/{handle}/{slug}-{id}: find that stream among the creator's own; anything else falls back to the normal studio */
-  function loadRouteStream() {
-    return api(scheduledLiveEndpoint() + '?_=' + Date.now()).then(function (p) {
-      var row = (p.streams || []).filter(function (s) { return s.id === routeId; })[0];
-      if (!row || row.status === 'cancelled') { throw new Error('missing'); }
-      window.__glStreams = {};
-      (p.streams || []).forEach(function (s) { window.__glStreams[s.id] = studioUrl(s); });
-      applyRouteRow(row);
-      render();
-    }).catch(function () {
-      routeMode = false; routeNotice = 'That stream is not in your library, so here is your studio.';
-      restore(); render();
-    });
-  }
-
+  var endBusy = false;
   function endLive() {
-    if (draft.live && draft.live.status === 'scheduled') {
-      api(scheduledLiveEndpoint(), { method: 'DELETE' })
-        .catch(function () { /* a saved record may already be gone */ })
-        .then(function () {
-          draft.live = null;
-          if (pollTimer) { window.clearInterval(pollTimer); pollTimer = null; }
-          stopCreatorChat();
-          save();
-          render();
-        });
-      return;
+    if (endBusy) { return; }
+    var scheduled = !!(draft.live && draft.live.status === 'scheduled');
+    var request;
+    if (scheduled) {
+      /* name the stream being ended: without stream_id the server cancels "the current" one, which can be a different stream */
+      var endId = String((draft.live && draft.live.id) || '').replace(/[^A-Za-z0-9]/g, '');
+      request = api(scheduledLiveEndpoint() + (endId ? '?stream_id=' + encodeURIComponent(endId) : ''), { method: 'DELETE' });
+    } else {
+      request = api(cfg.liveStopEndpoint, { method: 'POST', json: { group_id: Number(draft.groupId) } });
     }
-    api(cfg.liveStopEndpoint, { method: 'POST', json: { group_id: Number(draft.groupId) } })
-      .catch(function () { /* room may already be closed */ })
-      .then(function () {
-        draft.live = null;
-        if (pollTimer) { window.clearInterval(pollTimer); pollTimer = null; }
-        stopCreatorChat();
-        save();
-        render();
-      });
+    endBusy = true;
+    /* Both routes answer OK when the stream or room is already gone, so a failure here is real (connection, expired
+       sign-in). It used to be swallowed and the studio showed "ended" while the Watch Page stayed live. */
+    request.then(function () {
+      endBusy = false;
+      stopStream();
+      draft.live = null;
+      if (pollTimer) { window.clearInterval(pollTimer); pollTimer = null; }
+      stopCreatorChat();
+      save();
+      render();
+    }, function (error) {
+      endBusy = false;
+      say((scheduled ? 'Could not cancel the scheduled stream: ' : 'Could not end the stream: ')
+        + ((error && error.message) || 'the request failed') + ' It is still open. Try again, or reload this page if it keeps failing.');
+    });
   }
 
   function startPolling() {
     if (pollTimer) { window.clearInterval(pollTimer); }
     if (draft.live && draft.live.status === 'scheduled') { return; }
+    var session=draft.live, pending=false;
     pollTimer = window.setInterval(function () {
+      if(pending || document.hidden || !session || session!==draft.live)return;
+      pending=true;
       var elapsedEl = document.querySelector('[data-live="elapsed"]');
       if (elapsedEl) { elapsedEl.textContent = clock(Math.floor((Date.now() - liveStats.startedAt) / 1000)); }
-      api(cfg.liveRoomsEndpoint + '?group_id=' + encodeURIComponent(draft.groupId))
+      api(cfg.liveRoomsEndpoint + '?group_id=' + encodeURIComponent(Number(draft.groupId) || 0))
         .then(function (payload) {
-          var rooms = payload.rooms || [];
-          var mine = rooms.filter(function (r) { return Number(r.host_id || r.owner_id || 0) === Number(cfg.userId); })[0] || rooms[0];
-          liveStats.viewers = mine ? Number(mine.viewer_count || mine.viewers || mine.count || 0) : 0;
+          if(session!==draft.live || !Array.isArray(payload.rooms))return;
+          var rooms = payload.rooms;
+          /* only the creator's own room counts: another host's room in the same group is not this stream's audience */
+          var mine = rooms.filter(function (r) { return Number(r.host_id || r.owner_id || 0) === Number(cfg.userId); })[0];
+          var count=mine && (mine.viewer_count!=null?mine.viewer_count:mine.viewers!=null?mine.viewers:mine.count);
+          if(count==null || count==='' || !Number.isInteger(Number(count)) || Number(count)<0)return;
+          liveStats.viewers=Number(count);
           var el = document.querySelector('[data-live="viewers"]');
           if (el) { el.textContent = compact(liveStats.viewers); }
         })
-        .catch(function () { /* transient */ });
+        .catch(function () { /* Keep last valid count. */ }).finally(function(){pending=false;});
     }, 5000);
   }
 
@@ -2689,26 +2120,35 @@ if (!function_exists('sml_gl_script')) {
       return '<button class="cs-step ' + cls + '" data-go="' + index + '"><span class="cs-step-dot">' + dot + '</span>'
         + '<span><b>' + esc(step.label) + '</b><small>' + esc(done ? 'Completed' : step.sub) + '</small></span></button>'
         + (index < STEPS.length - 1 ? '<span class="cs-step-line"></span>' : '');
-    }).join('');
+    }).join('')
+      + '<button class="gl-adv-toggle" data-adv-toggle aria-pressed="' + !!draft.advanced + '" title="' + (draft.advanced ? 'Go back to one step at a time' : 'Show every panel at once, as the studio used to') + '">' + (draft.advanced ? 'Simple steps' : 'Show all tools') + '</button>';
   }
 
   function render() {
     var body;
-    if (draft.step === 4) { body = stepGoLive(); }
-    else if (draft.step === 3) { body = stepAudience(); }
-    else if (draft.step === 2) { body = stepSettings(); }
+    if (draft.live) { draft.step = LAST; }
+    if (draft.step === 3) { body = stepGoLive(); }
+    else if (draft.step === 2) { body = stepAudience(); }
     else if (draft.step === 1) { body = stepScene(); }
     else { body = stepSetup(); }
+    /* which panels are on screen is decided by these three attributes and the stylesheet: every panel is still in the page, so the
+       tools that mount into them (polls, video slots, chat overlay, voice dock) find what they always found */
+    var shell = content.parentNode;
+    if (shell && shell.setAttribute) {
+      shell.setAttribute('data-step', draft.live ? 'live' : String(draft.step));
+      shell.setAttribute('data-adv', draft.advanced ? '1' : '0');
+      shell.setAttribute('data-test', stream || moreOpen('video') ? '1' : '0');
+    }
 
     if (window.smlVoiceHostDockBeforeRender) { window.smlVoiceHostDockBeforeRender(); }
-    content.innerHTML = (routeNotice ? '<div class="cs-hint" style="margin-bottom:12px">' + esc(routeNotice) + '</div>' : '') + body;
+    content.innerHTML = body;
     middle.innerHTML = middleMarkup();
     rail.innerHTML = railMarkup();
     paintStepper();
     bindVideo();
     paintQuote();
     paintMovers();
-    if (draft.live && draft.live.status === 'ended') { stopCreatorChat(); stopControl(); startInsights(); paintInsights(); } else if (draft.live) { startCreatorChat(); startInsights(); paintInsights(); startControl(); paintControl(true); } else { stopCreatorChat(); stopInsights(); stopControl(); }
+    if (draft.live) { startCreatorChat(); } else { stopCreatorChat(); }
     if (window.smlVoiceHostDockAfterRender) { window.smlVoiceHostDockAfterRender(); }
   }
 
@@ -2718,21 +2158,33 @@ if (!function_exists('sml_gl_script')) {
     var target = event.target;
 
     var go = target.closest('[data-go]');
-    if (go) { draft.step = Number(go.getAttribute('data-go')); save(); render(); return; }
-    if (target.closest('[data-next]')) {
-      if (draft.step === 0 && !draft.title.trim()) { window.alert('Add a stream title first.'); return; }
-      draft.step = Math.min(4, draft.step + 1); save(); render(); return;
+    if (target.closest('[data-adv-toggle]')) { draft.advanced = !draft.advanced; save(); render(); return; }
+    var more = target.closest('[data-more]');
+    if (more) { var mk = more.getAttribute('data-more'); draft.more = draft.more || {}; draft.more[mk] = !draft.more[mk]; save(); render(); return; }
+    var toTop = function () { try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (error) { window.scrollTo(0, 0); } };
+    var needTitle = function () {
+      wizNote = 'Type a title for your stream first.'; draft.step = 0; save(); render();
+      var box = document.querySelector('[data-field="title"]'); if (box) { box.focus(); }
+    };
+    if (go) {
+      if (draft.live) { return; }   /* while live the studio stays on the live screen */
+      var want = Math.max(0, Math.min(LAST, Number(go.getAttribute('data-go')) || 0));
+      if (want > 0 && !draft.title.trim()) { needTitle(); return; }
+      wizNote = ''; draft.step = want; save(); render(); toTop(); return;
     }
-    if (target.closest('[data-back]')) { draft.step = Math.max(0, draft.step - 1); save(); render(); return; }
+    if (target.closest('[data-next]')) {
+      if (!draft.title.trim()) { needTitle(); return; }
+      wizNote = ''; draft.step = Math.min(LAST, draft.step + 1); save(); render(); toTop(); return;
+    }
+    if (target.closest('[data-back]')) { wizNote = ''; draft.step = Math.max(0, draft.step - 1); save(); render(); toTop(); return; }
     if (target.closest('[data-cancel]')) {
-      if (window.confirm('Discard this stream setup?')) {
+      if (window.confirm('Start over? This clears the title and everything else you set for this stream.')) {
         try { window.localStorage.removeItem(KEY); } catch (error) { /* ignore */ }
-        stopStream(); draft = defaults(); render();
+        wizNote = ''; stopStream(); draft = defaults(); render();
       }
       return;
     }
     if (target.closest('[data-golive]')) { goLive(); return; }
-    if (target.closest('[data-startsched]')) { startScheduled(); return; }
     if (target.closest('[data-endlive]')) { endLive(); return; }
     if (target.closest('[data-send-creator-chat]')) { sendCreatorChat(); return; }
 
@@ -2786,11 +2238,13 @@ if (!function_exists('sml_gl_script')) {
     var action = target.closest('[data-action]');
     if (action && !action.disabled) {
       var kind = action.getAttribute('data-action');
+      if (kind === 'stop-preview') { stopStream(); render(); return; }
       if (kind === 'start-preview') { startCapture(); }
+      else if (kind === 'check-conn') { action.disabled = true; action.textContent = 'Checking...'; refreshConn(); }
       else if (kind === 'refresh-ticker') { loadQuote(draft.ticker); }
       else if (kind === 'pick-thumb') { var input = document.querySelector('[data-input="thumb"]'); if (input) { input.click(); } }
       else if (kind === 'save-orbit') {
-        syncOrbitSettings().then(function () { window.alert('Orbit setup saved for your live pages.'); }).catch(function (error) { window.alert(error.message || 'Orbit setup could not be saved.'); });
+        syncOrbitSettings().then(function () { say('Orbit setup saved for your live pages.'); }).catch(function (error) { say(error.message || 'Orbit setup could not be saved.'); });
       }
       else if (kind === 'grab-frame') { grabFrame(); }
       return;
@@ -2814,11 +2268,11 @@ if (!function_exists('sml_gl_script')) {
         }).join('');
         var box = document.querySelector('[data-ingest="auth_secret"]');
         if (box) { box.value = secret; }
-        window.alert('Secret generated. Put this same value in your nginx on_publish URL, then Save.');
+        say('Secret generated. Put this same value in your nginx on_publish URL, then Save.');
       } else if (iop === 'toggle') {
         saveIngest({ enabled: !(ingest && ingest.enabled) });
       } else if (iop === 'save') {
-        saveIngest({}).then(function () { ing.textContent = 'Saved';
+        saveIngest({}).then(function (saved) { if(!saved)return; say('Streaming settings saved.');
           window.setTimeout(function () { paintIngestPanel(); }, 1400); });
       }
       return;
@@ -2833,18 +2287,19 @@ if (!function_exists('sml_gl_script')) {
         if (window.confirm('Reset your stream key? OBS will stop publishing until you paste the new one.')) {
           api(cfg.streamKeyRotateEndpoint, { method: 'POST', json: {} })
             .then(function (d) { streamKey = d.key; keyRevealed = true; paintObsPanel(); })
-            .catch(function (e) { window.alert(e.message); });
+            .catch(function (e) { say(e.message); });
         }
       } else {
         var value = op === 'copy-server' ? (streamKey && streamKey.ingest_url)
           : op === 'copy-playback' ? (streamKey && streamKey.playback_url)
           : (streamKey && streamKey.stream_key);
-        if (value && navigator.clipboard) {
-          navigator.clipboard.writeText(value).then(function () {
+        if (op === 'copy-key' && !value) { loadStreamKey(true); say('Press Reveal first, then Copy.'); return; }
+        if (value) {
+          copyText(value, function () {
             obs.textContent = 'Copied';
             window.setTimeout(function () { paintObsPanel(); }, 1400);
-          }).catch(function () {});
-        }
+          });
+        } else { say('There is nothing to copy yet.'); }
       }
       return;
     }
@@ -2854,7 +2309,7 @@ if (!function_exists('sml_gl_script')) {
       var tkey = tool.getAttribute('data-tool');
       if (tkey === 'test') { startCapture(); }
       else if (tkey === 'record') { toggleRecording(); }
-      else if (tkey === 'key') { draft.step = 2; save(); render(); }
+      else if (tkey === 'key') { if (!draft.live) { draft.step = 1; save(); render(); } }
       else if (tkey === 'chat') { openChatOverlayEditor(); }
       return;
     }
@@ -2862,7 +2317,7 @@ if (!function_exists('sml_gl_script')) {
 
   function grabFrame() {
     var video = document.querySelector('[data-preview]');
-    if (!video || !video.videoWidth) { window.alert('Start the camera preview first.'); return; }
+    if (!video || !video.videoWidth) { say('Start the camera preview first.'); return; }
     var canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
@@ -2875,16 +2330,16 @@ if (!function_exists('sml_gl_script')) {
       form.append('media', blob, 'stream-frame.png');
       api(cfg.uploadEndpoint, { method: 'POST', body: form })
         .then(function (payload) { draft.thumbUrl = payload.url || ''; save(); render(); })
-        .catch(function (error) { window.alert(error.message); });
+        .catch(function (error) { say(error.message); });
     }, 'image/png');
   }
 
   function toggleRecording() {
     if (recorder) {
-      recorder.stop();
+      if(recorder.state!=='inactive')recorder.stop();
       return;
     }
-    if (!stream || !window.MediaRecorder) { window.alert('Start the preview first.'); return; }
+    if (!stream || !window.MediaRecorder) { say('Start the preview first.'); return; }
     recordedChunks = [];
 
     // If a SuperChat caller is on the line, record the mixed bus so their
@@ -2903,24 +2358,29 @@ if (!function_exists('sml_gl_script')) {
     }
 
     try {
-      recorder = new MediaRecorder(target, { mimeType: 'video/webm' });
+      var type=['video/webm','video/mp4'].find(function(m){return MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m);});
+      recorder=type?new MediaRecorder(target,{mimeType:type}):new MediaRecorder(target);
     } catch (error) {
-      window.alert('Local recording is not supported in this browser.');
+      say('Local recording is not supported in this browser.');
       return;
     }
     recorder.ondataavailable = function (event) { if (event.data && event.data.size) { recordedChunks.push(event.data); } };
     recorder.onstop = function () {
-      var blob = new Blob(recordedChunks, { type: 'video/webm' });
+      var mime=recorder.mimeType || (recordedChunks[0] && recordedChunks[0].type) || type || 'video/webm';
+      var blob=new Blob(recordedChunks,{type:mime});
+      recordedChunks=[];recorder=null;
+      if(!blob.size){say('No video was recorded. Check the preview and try again.');render();return;}
       var url = URL.createObjectURL(blob);
       var a = document.createElement('a');
       a.href = url;
-      a.download = 'stockmarketloop-stream-' + Date.now() + '.webm';
+      a.download = 'stockmarketloop-stream-' + Date.now() + (/mp4/i.test(mime)?'.mp4':'.webm');
       a.click();
       window.setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
       recorder = null;
       render();
     };
-    recorder.start();
+    recorder.onerror=function(){say('Recording interrupted. Check your saved clip.');};
+    try{recorder.start(2000);}catch(error){recorder=null;say('Could not start recording. Check your camera and microphone.');return;}
     render();
   }
 
@@ -2949,6 +2409,8 @@ if (!function_exists('sml_gl_script')) {
     if (!field) { return; }
     if (field === 'ticker') {
       draft.ticker = event.target.value.toUpperCase().replace(/[^A-Z]/g, '');
+      draft.tickerName='';quote=null;quoteEpoch++;paintQuote();
+      var tickerLabel=document.querySelector('[data-ticker-name]');if(tickerLabel)tickerLabel.textContent='';
       save();
       window.clearTimeout(window.__glTickerTimer);
       window.__glTickerTimer = window.setTimeout(function () { loadQuote(draft.ticker); }, 500);
@@ -2956,6 +2418,7 @@ if (!function_exists('sml_gl_script')) {
     }
     draft[field] = event.target.value;
     save();
+    if (field === 'title' && wizNote && draft.title.trim()) { wizNote = ''; var note = document.querySelector('.gl-wiz-note'); if (note) { note.remove(); } }
     var counter = event.target.parentNode.querySelector('.cs-count');
     if (counter) { counter.textContent = event.target.value.length + '/100'; }
   });
@@ -2966,7 +2429,7 @@ if (!function_exists('sml_gl_script')) {
       var orbitIndex = Number(orbitFile);
       var file = event.target.files[0];
       if (!/^image\//i.test(file.type || '') || file.size > 20 * 1024 * 1024) {
-        window.alert('Orbit cards accept images up to 20 MB each.');
+        say('Orbit cards accept images up to 20 MB each.');
         return;
       }
       draft.orbitCards[orbitIndex] = draft.orbitCards[orbitIndex] || {};
@@ -2985,7 +2448,7 @@ if (!function_exists('sml_gl_script')) {
         return syncOrbitSettings();
       }).then(function () { render(); }).catch(function (error) {
         draft.orbitCards[orbitIndex].uploading = false;
-        window.alert(error.message || 'Orbit image upload failed.');
+        say(error.message || 'Orbit image upload failed.');
         render();
       });
       return;
@@ -2997,6 +2460,7 @@ if (!function_exists('sml_gl_script')) {
         var hit = groups.filter(function (g) { return Number(g.id) === Number(draft.groupId); })[0];
         draft.groupName = hit ? hit.name : '';
         draft.groupNameFor = hit ? Number(hit.id) : 0;
+        try { window.localStorage.setItem(GROUP_KEY, String(Number(draft.groupId) || 0)); } catch (error) { /* storage blocked */ }
       }
       save();
       if (field === 'videoDeviceId' || field === 'audioDeviceId') { startCapture(); }
@@ -3006,7 +2470,7 @@ if (!function_exists('sml_gl_script')) {
     if (event.target.getAttribute('data-input') === 'thumb' && event.target.files[0]) {
             var __thumbFile = event.target.files[0];
             if (__thumbFile && (!/^image\/(jpeg|png|webp|gif)$/i.test(__thumbFile.type || '') || __thumbFile.size > 50 * 1024 * 1024)) {
-                window.alert('Thumbnails must be a JPEG, PNG, WebP, or GIF file no larger than 50 MB.');
+                say('Thumbnails must be a JPEG, PNG, WebP, or GIF file no larger than 50 MB.');
                 event.target.value = '';
                 return;
             }
@@ -3016,11 +2480,11 @@ if (!function_exists('sml_gl_script')) {
       form.append('media', event.target.files[0], event.target.files[0].name);
       api(cfg.uploadEndpoint, { method: 'POST', body: form })
         .then(function (payload) { draft.thumbUrl = payload.url || ''; save(); render(); })
-        .catch(function (error) { window.alert(error.message); });
+        .catch(function (error) { say(error.message); });
     }
   });
 
-  [content, middle].forEach(function (host) { host.addEventListener('keydown', function (event) {
+  content.addEventListener('keydown', function (event) {
     if (event.target.getAttribute('data-creator-chat-input') !== null) {
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
@@ -3035,7 +2499,7 @@ if (!function_exists('sml_gl_script')) {
     if (value && draft.related.length < 4 && draft.related.indexOf(value) === -1) { draft.related.push(value); }
     event.target.value = '';
     save(); render();
-  }); });
+  });
 
   var saveBtn = document.getElementById('gl-save-draft');
   if (saveBtn) {
@@ -3046,7 +2510,13 @@ if (!function_exists('sml_gl_script')) {
     });
   }
   var previewBtn = document.getElementById('gl-preview');
-  if (previewBtn) { previewBtn.addEventListener('click', function () { startCapture(); }); }
+  if (previewBtn) {
+    previewBtn.addEventListener('click', function () {
+      /* the camera test lives on step 2: open it there so the picture is on screen (it used to start a camera nobody could see) */
+      if (!draft.live && !draft.advanced) { draft.more = draft.more || {}; draft.more.video = true; draft.step = 1; save(); render(); }
+      startCapture();
+    });
+  }
 
   // Creator Dashboard swaps views without reloading the page. Consume the
   // one-time reset before it reveals Go Live, so browser history/bfcache can
@@ -3069,11 +2539,41 @@ if (!function_exists('sml_gl_script')) {
     if (event.key === 'Escape' && document.getElementById('gl-money-modal')) { closeMonetization(); }
   });
 
-  if (routeMode) { render(); loadRouteStream(); } else { restore(); render(); }
+  /* A RELOAD WHILE LIVE. The draft never keeps the live room (it could be stale), so a refresh used to drop the creator back into
+     setup with no End stream button while the room stayed open. The server is asked for the creator's own active room and, when
+     there is one, the live screen is put back. */
+  function recoverLive() {
+    if (!cfg.liveRoomsEndpoint || !cfg.userId) { return Promise.resolve(false); }
+    var ids = Number(draft.groupId) ? [Number(draft.groupId), 0] : [0];
+    var look = function (i) {
+      if (i >= ids.length) { return Promise.resolve(false); }
+      return api(cfg.liveRoomsEndpoint + '?group_id=' + ids[i]).then(function (payload) {
+        var mine = ((payload && payload.rooms) || []).filter(function (r) { return Number(r.host_id || r.owner_id || 0) === Number(cfg.userId) && String(r.kind || '') !== 'voice'; })[0];
+        if (!mine) { return look(i + 1); }
+        if (draft.live) { return true; }
+        draft.live = mine; draft.groupId = Number(mine.group_id) || 0;
+        if (!draft.title && mine.title) { draft.title = String(mine.title); }
+        var began = Date.parse(String(mine.started_at || '').replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(mine.started_at || '')) ? '' : 'Z'));
+        liveStats.startedAt = began && began < Date.now() ? began : Date.now();
+        draft.step = LAST; render(); startCreatorChat(); startPolling();
+        return true;
+      }).catch(function () { return look(i + 1); });
+    };
+    return look(0);
+  }
+
+  restore();
+  render();
+  recoverLive();
+  /* the streaming app's connection, checked every ten seconds on the steps that show it; painted in place, never a full render */
+  window.setInterval(function () {
+    if (document.hidden) { return; }
+    if (draft.live || draft.step === 1 || draft.step === LAST || draft.advanced) { refreshConn(); }
+  }, 10000);
   // Also catches streams scheduled before this release. The server record is
   // authoritative; if it exists, the browser must not reuse its old setup as
   // the next stream draft.
-  if (!routeMode) { clearSetupIfServerHasScheduledStream(); }
+  clearSetupIfServerHasScheduledStream();
   if (cfg.openMonetization) { openMonetization(); }
   if (cfg.openChatOverlay) { openChatOverlayEditor(); }
   loadMonetizationSettings(false);

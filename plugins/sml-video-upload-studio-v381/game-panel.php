@@ -245,12 +245,15 @@ if (!function_exists('sml_game_panel_script')) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(opts.body);
     }
+    var abort=new AbortController();
+    init.signal=abort.signal;init.cache='no-store';
+    var deadline=setTimeout(function(){abort.abort();},init.method==='GET'?10000:25000);
     return fetch(cfg.base + path, init).then(function (r) {
       return r.json().then(function (j) {
-        if (!r.ok) { throw new Error((j && j.message) || 'Something went wrong.'); }
+        if (!r.ok) { var e=new Error((j && j.message) || 'Something went wrong.'); e.status=r.status; throw e; }
         return j;
       });
-    });
+    }).finally(function(){clearTimeout(deadline);});
   }
 
   /* ---------------- polling ----------------
@@ -258,45 +261,47 @@ if (!function_exists('sml_game_panel_script')) {
      polling with a WebSocket means rewriting pump() alone. */
   function pump() {
     stop();
-    if (document.hidden) { return; }
+    if (document.hidden || wrap.getAttribute('data-open')!=='1')return;
     var every = view === 'match' ? 1500 : 6000;
     timer = setInterval(tick, every);
   }
   function stop() { if (timer) { clearInterval(timer); timer = null; } }
 
+  var lobbyLoaded=false,pendingRead=false, delayedUntil=0, failures=0, revision=0;
   function tick() {
-    if (busy) { return; }
-    if (view === 'match' && current) {
-      api('/tables/' + current.id + '?since=' + current.version)
-        .then(function (res) {
-          if (res.unchanged) { return; }
-          if (res.table) { current = res.table; render(); }
-        })
-        .catch(function () {});
-      return;
-    }
-    loadLobby();
+    if(busy || document.hidden || pendingRead || Date.now()<delayedUntil || wrap.getAttribute('data-open')!=='1')return;
+    if(view!=='match' || !current)return loadLobby();
+    var table=current,seq=revision;
+    pendingRead=true;
+    return api('/tables/'+table.id+'?since='+table.version).then(function(res){
+      if(busy || current!==table || seq!==revision)return;
+      if(!res.unchanged && (!res.table || Number(res.table.id)!==Number(table.id)))throw Error();
+      var notice=body.querySelector('[data-reconnect]');if(notice)notice.remove();
+      failures=0;delayedUntil=0;
+      if(res.table && Number(res.table.version)>Number(table.version)){current=res.table;render();}
+    }).catch(delayReads).finally(function(){pendingRead=false;});
   }
-
-  function loadLobby() {
-    var q = '?context=' + encodeURIComponent(cfg.context)
-          + '&context_id=' + encodeURIComponent(cfg.contextId);
-    return api('/lobby' + q).then(function (res) {
-      lobby = res;
-      // If we are seated at something already in play, jump straight in.
-      if (view === 'lobby') {
-        for (var i = 0; i < res.tables.length; i++) {
-          if (res.tables[i].yourSeat > 0 && res.tables[i].status === 'playing') {
-            current = res.tables[i];
-            view = 'match';
-            pump();
-            break;
-          }
-        }
-      }
-      paintCount();
+  function delayReads(e) {
+    delayedUntil=Date.now()+(e.status===429?60000:Math.min(30000,1500*Math.pow(2,++failures)));
+    if(wrap.getAttribute('data-open')==='1' && !busy){
+      var message=body.querySelector('[data-reconnect]');
+      if(!message){message=document.createElement('div');message.setAttribute('data-reconnect','');message.setAttribute('role','status');body.prepend(message);}
+      message.textContent='Games connection delayed. Retrying…';
+    }
+  }
+  function loadLobby(){
+    if(busy || document.hidden || pendingRead || Date.now()<delayedUntil)return;
+    pendingRead=true;
+    var seq=revision;
+    return api('/lobby?context='+encodeURIComponent(cfg.context)+'&context_id='+encodeURIComponent(cfg.contextId)).then(function(res){
+      if(!Array.isArray(res.tables))throw Error();
+      if(seq!==revision || busy)return;
+      lobbyLoaded=true;lobby=res;paintCount();failures=0;delayedUntil=0;
+      if(view!=='lobby' || wrap.getAttribute('data-open')!=='1')return;
+      var seat=res.tables.find(function(t){return t.yourSeat>0 && t.status==='playing';});
+      if(seat){current=seat;view='match';pump();}
       render();
-    }).catch(function () {});
+    }).catch(delayReads).finally(function(){pendingRead=false;});
   }
 
   function paintCount() {
@@ -315,6 +320,7 @@ if (!function_exists('sml_game_panel_script')) {
   }
 
   function act(promise) {
+    revision++;
     busy = true;
     err = '';
     render();
@@ -346,8 +352,9 @@ if (!function_exists('sml_game_panel_script')) {
   }
 
   function watchTable(id) {
+    var seq=++revision;
     api('/tables/' + id).then(function (res) {
-      if (res.table) { current = res.table; view = 'match'; render(); pump(); }
+      if(seq===revision && !busy && res.table && Number(res.table.id)===Number(id)){current=res.table;view='match';render();pump();}
     }).catch(function () {});
   }
 
@@ -356,8 +363,11 @@ if (!function_exists('sml_game_panel_script')) {
     if (current.yourSeat === 0) { backToLobby(); return; }
     var live = current.status === 'playing';
     if (live && !window.confirm('Leaving forfeits the match. Sure?')) { return; }
-    api('/tables/' + current.id + '/leave', { method: 'POST', body: {} })
-      .then(backToLobby).catch(backToLobby);
+    busy=true;revision++;
+    api('/tables/'+current.id+'/leave',{method:'POST',body:{}}).then(function(r){
+      if(!r || r.ok!==true)throw Error();
+      busy=false;backToLobby();
+    }).catch(function(){busy=false;err='Leave unconfirmed. Check your table.';render();tick();});
   }
 
   function refreshBank() {
@@ -370,6 +380,7 @@ if (!function_exists('sml_game_panel_script')) {
   }
 
   function backToLobby() {
+    revision++;
     view = 'lobby';
     current = null;
     selected = -1;
@@ -383,6 +394,7 @@ if (!function_exists('sml_game_panel_script')) {
     if (!current || !current.yourTurn || busy) { return; }
     busy = true;
     err = '';
+    revision++;
     api('/tables/' + current.id + '/move', {
       method: 'POST',
       body: { move: move, version: current.version }
@@ -895,7 +907,7 @@ if (!function_exists('sml_game_panel_script')) {
     var el = e.target.closest('[data-play],[data-join],[data-watch],[data-resume],[data-back],'
       + '[data-leave],[data-start],[data-stake],[data-cell],[data-col],[data-sq],[data-ch],'
       + '[data-promo],[data-bid],[data-card],[data-bj]');
-    if (!el) { return; }
+    if (!el || busy) return;
 
     if (el.hasAttribute('data-stake')) {
       stake = parseInt(el.getAttribute('data-stake'), 10);
@@ -979,7 +991,7 @@ if (!function_exists('sml_game_panel_script')) {
     head.setAttribute('aria-expanded', open ? 'false' : 'true');
     if (!open) {
       body.innerHTML = '<div class="gp-empty">Loading games...</div>';
-      loadLobby();
+      render();tick();
       pump();
     } else {
       stop();
@@ -998,7 +1010,7 @@ if (!function_exists('sml_game_panel_script')) {
   // Count badge only. Deliberately after the page settles so the video
   // element never competes with a lobby fetch for the connection pool.
   var warm = function () {
-    loadLobby();
+    if(wrap.getAttribute('data-open')!=='1' && !lobbyLoaded)loadLobby();
     setInterval(function () { if (wrap.getAttribute('data-open') !== '1') { loadLobby(); } }, 45000);
   };
   if (window.requestIdleCallback) { requestIdleCallback(warm, { timeout: 4000 }); }

@@ -238,7 +238,7 @@
           '<span class="slw-boost-fn">Set by the host: ' + ARENA.duration + ' round. Shares are verified by link tracking before Loop Bucks land. Top 3 paid.</span></div>' +
 
         /* play */
-        '<div id="slw-pane-4" style="display:none"><span aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)" id="slw-glive"></span>' +
+        '<div id="slw-pane-4" style="display:none"><span aria-live="polite" style="display:block;font-size:13px;line-height:1.5;overflow-wrap:anywhere" id="slw-glive"></span>' +
           '<div class="slw-play-h"><div class="t"><b>▦ WATCH &amp; PLAY</b><span>24 live tables</span></div>' +
             '<div class="g"><span class="slw-gate" id="slw-pgate">ACCESS UNLOCKED · HOLD 495+ LB</span><span class="rank" id="slw-prank">Rank <b>#214</b> · 31W · streak 4</span></div>' +
             '<span class="fn">Free games while the stream runs — the video never pauses. Nothing is staked or deducted.</span></div>' +
@@ -358,7 +358,7 @@
     var avExtra = avatarExtra(m.avatar);
     var canRm = !!(m.rawId != null && (S.canMod || (S.me && m.uid && m.uid === S.me)));
     return '<div class="slw-msg' + (m.sc ? ' sc' : '') + '" data-id="' + m.id + '"><div class="av" style="' + avStyle(i) + avExtra + '">' + (avExtra ? '' : m.ini) + '</div><div class="bd">' +
-      '<div class="hd"><span class="hn" style="' + avStyle(i) + '">@' + m.h + '</span><span class="at">' + m.at + '</span>' +
+      '<div class="hd"><span class="hn" style="' + avStyle(i) + '">@' + esc(m.h) + '</span><span class="at">' + m.at + '</span>' +
       '<button class="rp" data-th="' + m.id + '">↩ Reply</button>' +
       (canRm ? '<button class="rm" data-rm="' + esc(String(m.rawId)) + '" title="' + (S.canMod ? 'Remove (moderator)' : 'Remove my message') + '">✕</button>' : '') + '</div>' +
       '<span class="tx">' + emo(esc(m.tx)) + '</span>' +
@@ -378,7 +378,7 @@
     el('#slw-tt').style.display = ranked.length ? '' : 'none';
     el('#slw-tt-rows').innerHTML = ranked.map(function (m, i) {
       return '<div class="slw-tt' + (i === 0 ? ' first' : '') + '" data-th="' + m.id + '"><span class="rk">' + (i + 1) + '</span>' +
-        '<span class="tx"><b>@' + m.h + '</b> · ' + emo(esc(m.tx)) + '</span><span class="ct">' + replyCount(m) + ' ↩</span></div>';
+        '<span class="tx"><b>@' + esc(m.h) + '</b> · ' + emo(esc(m.tx)) + '</span><span class="ct">' + replyCount(m) + ' ↩</span></div>';
     }).join('');
   }
   function threadMessage() {
@@ -420,7 +420,7 @@
       : '<div class="slw-thread-gate">' + esc(threadPostReason()) + '</div>';
     tw.innerHTML = '<div class="slw-thread-h"><button class="slw-back" id="slw-tback">← All chat</button><b>THREAD</b><span>' + replyCount(m) + ' repl' + (replyCount(m) === 1 ? 'y' : 'ies') + '</span></div>' +
       '<div class="slw-thread-root"><div class="av" style="' + avStyle(ti) + rootAvatar + '">' + (rootAvatar ? '' : m.ini) + '</div><div class="bd">' +
-      '<span class="hn" style="' + avStyle(ti) + '">@' + m.h + '</span><span class="at">' + m.at + '</span><span class="tx">' + emo(esc(m.tx)) + '</span></div></div>' +
+      '<span class="hn" style="' + avStyle(ti) + '">@' + esc(m.h) + '</span><span class="at">' + m.at + '</span><span class="tx">' + emo(esc(m.tx)) + '</span></div></div>' +
       '<div class="slw-thread-list">' + (m.threadLoading ? '<div class="slw-chat-empty" style="display:block">Loading replies…</div>' : (replies.length ? replies.map(function (r, j) {
         var replyAvatar = avatarExtra(r.avatar);
         return '<div class="slw-reply"><div class="av" style="' + avStyle(j + 1) + replyAvatar + '">' + (replyAvatar ? '' : r.ini) + '</div><div class="bd">' +
@@ -499,8 +499,10 @@
 
   /* boost */
   function renderPlats() {
+    var plats = el('#slw-plats');
+    if (!plats) return; /* loaded site-wide: no arena markup outside the watch page */
     var locked = S.aLeft <= 0;
-    el('#slw-plats').innerHTML = PLATS.map(function (p, i) {
+    plats.innerHTML = PLATS.map(function (p, i) {
       var done = S.aShared.indexOf(i) >= 0;
       return '<button class="slw-plat' + (done ? ' done' : '') + '" data-plat="' + i + '"' + (locked && !done ? ' style="opacity:.45;cursor:default"' : '') + '>' +
         '<span class="mk" style="color:' + p[2] + '">' + p[1] + '</span><span class="nm">' + p[0] + '</span>' +
@@ -515,6 +517,7 @@
     });
   }
   function renderBoost() {
+    if (!el('#slw-actn')) return; /* same guard as renderPlats */
     var locked = S.aLeft <= 0;
     var myLb = S.aShared.length * ARENA.perShare + (S.aShared.length === 9 ? ARENA.allNine : 0);
     el('#slw-actn').textContent = S.aShared.length + ' / 9';
@@ -1020,6 +1023,7 @@
       var s = String(list[i] || '').toUpperCase().replace(/[^A-Z]/g, '');
       if (s && next.indexOf(s) < 0) next.push(s);
     }
+    if(next.join(',')===Q5.join(','))return;
     Q5 = next;
     var host = el('#slw-qdots');
     if (host) {
@@ -1044,18 +1048,28 @@
   var QH = {}; /* authoritative intraday bars per symbol */
   var QN = {}; /* authoritative company identity per symbol */
   function fmtVol(v) {
-    if (v == null || isNaN(v)) return '—';
+    if (v == null || v==='' || !Number.isFinite(Number(v))) return '—';
+    v=Number(v);
     if (v >= 1e9) return (v / 1e9).toFixed(1) + 'B';
     if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M';
     if (v >= 1e3) return (v / 1e3).toFixed(1) + 'K';
     return String(v);
   }
+  var pendingQuotes=new Map();
   function pollQuote() {
-    if (SIM || document.hidden || !qSym) return;   /* no desk ticker chosen yet: nothing to ask for */
-    api('/sml/v1/quote?symbol=' + qSym).then(function (res) {
-      var j = res.j || {};
-      if (typeof j.current === 'number') { QR[qSym] = j; paintQ(); }
-    }).catch(function () {});
+    if (SIM || document.hidden || !qSym)return;
+    var symbol=qSym;
+    if(pendingQuotes.has(symbol))return pendingQuotes.get(symbol);
+    var read=api('/sml/v1/quote?symbol='+encodeURIComponent(symbol)).then(function(res){
+      var j=res.j || {};
+      if(!res.ok || (j.symbol && String(j.symbol).toUpperCase()!==symbol) || !Number.isFinite(j.current))return;
+      var prev=Number(j.previousClose || j.prevClose);
+      if(j.percentChange!=null && String(j.percentChange).trim()!=='')j.percentChange=Number(j.percentChange);
+      if(!Number.isFinite(j.percentChange))j.percentChange=prev>0?(j.current-prev)/prev*100:null;
+      QR[symbol]=j;
+      if(symbol===qSym)paintQ();
+    }).catch(function(){}).finally(function(){pendingQuotes.delete(symbol);});
+    pendingQuotes.set(symbol,read);return read;
   }
   function pollHistory() {
     if (SIM || document.hidden || !qSym) return;
@@ -1135,15 +1149,17 @@
     paintQLogo(qSym, companyName);
     if (!SIM) {
       var r = QR[qSym];
-      var up2 = r && r.percentChange >= 0;
-      root.querySelector('.slw-qcard').classList.toggle('down', !!(r && !up2));
+      var pct=r && r.percentChange;
+      var validPct=Number.isFinite(pct);
+      var up2=validPct && pct>=0;
+      root.querySelector('.slw-qcard').classList.toggle('down', validPct && !up2);
       el('#slw-qpx').textContent = r ? r.current.toFixed(2) : '—';
       var c2 = el('#slw-qchg');
-      c2.textContent = r ? ((up2 ? '+' : '') + r.percentChange.toFixed(2) + '% ' + (up2 ? '▲' : '▼')) : '—';
-      c2.className = 'c' + (r && !up2 ? ' dn' : '');
-      el('#slw-qopen').textContent = r && r.open != null ? Number(r.open).toFixed(2) : '—';
-      el('#slw-qhigh').textContent = r && r.high != null ? Number(r.high).toFixed(2) : '—';
-      el('#slw-qlow').textContent = r && r.low != null ? Number(r.low).toFixed(2) : '—';
+      c2.textContent = validPct ? ((up2 ? '+' : '') + r.percentChange.toFixed(2) + '% ' + (up2 ? '▲' : '▼')) : '—';
+      c2.className = 'c' + (validPct && !up2 ? ' dn' : '');
+      el('#slw-qopen').textContent = r && Number.isFinite(r.open) ? Number(r.open).toFixed(2) : '—';
+      el('#slw-qhigh').textContent = r && Number.isFinite(r.high) ? Number(r.high).toFixed(2) : '—';
+      el('#slw-qlow').textContent = r && Number.isFinite(r.low) ? Number(r.low).toFixed(2) : '—';
       el('#slw-qvol').textContent = r ? fmtVol(r.volume) : '—';
       Array.prototype.forEach.call(root.querySelectorAll('#slw-qdots button'), function (b) {
         b.classList.toggle('on', b.getAttribute('data-q') === qSym);
@@ -1216,6 +1232,45 @@
   var defaultBroadcastTitle = (root.querySelector('.slw-titleblk h1') || {}).textContent || 'StockMarketLoop Live';
   var defaultBroadcastEyebrow = (root.querySelector('.slw-titleblk .ep span') || {}).textContent || 'LIVE ON STOCKMARKETLOOP';
   var scheduledCountdownTimer = 0;
+  var titleFitFrame = 0;
+
+  function fitBroadcastTitle(value) {
+    var block = root.querySelector('.slw-titleblk');
+    var heading = block && block.querySelector('h1');
+    if (!block || !heading) return;
+    if (typeof value === 'string' && value.trim()) heading.textContent = value.trim();
+
+    if (titleFitFrame) window.cancelAnimationFrame(titleFitFrame);
+    titleFitFrame = window.requestAnimationFrame(function () {
+      titleFitFrame = 0;
+      var mobile = document.documentElement.classList.contains('sml-mobile') || window.innerWidth <= 720;
+      var gutter = mobile ? 12 : 20;
+      var maxSize = mobile ? 19 : 34;
+      var minSize = mobile ? 14 : 20;
+      var maxLines = mobile ? 3 : 2;
+      var lineHeight = 1.05;
+      var size = maxSize;
+
+      block.style.left = gutter + 'px';
+      block.style.right = gutter + 'px';
+      block.style.maxWidth = 'none';
+      heading.style.display = 'block';
+      heading.style.webkitLineClamp = 'unset';
+      heading.style.webkitBoxOrient = 'initial';
+      heading.style.overflow = 'visible';
+      heading.style.letterSpacing = '0';
+      heading.style.lineHeight = String(lineHeight);
+      heading.style.fontSize = size + 'px';
+
+      while (size > minSize && heading.scrollHeight > Math.ceil(size * lineHeight * maxLines) + 1) {
+        size -= 1;
+        heading.style.fontSize = size + 'px';
+      }
+    });
+  }
+
+  window.addEventListener('resize', function () { fitBroadcastTitle(); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { fitBroadcastTitle(); });
 
   /* click shield: clicks on the video toggle play through OUR controls */
   var shield = document.createElement('div');
@@ -1234,6 +1289,8 @@
     ph.style.backgroundImage = '';
     ph.style.backgroundSize = '';
     ph.style.backgroundPosition = '';
+    ph.querySelector('.t1').style.display = '';
+    ph.querySelector('.t2').style.display = '';
   }
   function scheduledTicker(info) {
     var configured = String((info && info.ticker) || '').toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
@@ -1338,14 +1395,17 @@
     setBroadcastState('scheduled');
     ph.classList.add('scheduled');
     if (info.thumbnail_url && /^https:\/\//i.test(String(info.thumbnail_url))) {
-      ph.style.backgroundImage = 'linear-gradient(180deg,rgba(3,8,14,.28),rgba(3,8,14,.86)),url("' + String(info.thumbnail_url).replace(/"/g, '%22') + '")';
+      ph.style.backgroundImage = 'linear-gradient(180deg,rgba(3,8,14,.14),rgba(3,8,14,.68)),url("' + String(info.thumbnail_url).replace(/"/g, '%22') + '")';
       ph.style.backgroundSize = 'cover';
       ph.style.backgroundPosition = 'center';
     }
     paintScheduledCountdown(info);
+    /* The title block and scheduled control already carry this status. Keeping
+       the centered placeholder copy visible makes long stream titles collide. */
+    ph.querySelector('.t1').style.display = 'none';
+    ph.querySelector('.t2').style.display = 'none';
     scheduledCountdownTimer = window.setInterval(function () { paintScheduledCountdown(info); }, 1000);
-    var heading = root.querySelector('.slw-titleblk h1');
-    if (heading) heading.textContent = info.title;
+    fitBroadcastTitle(info.title);
     var eyebrow = root.querySelector('.slw-titleblk .ep span');
     if (eyebrow) eyebrow.textContent = 'SCHEDULED LIVE · STARTING SOON';
     paintScheduledAbout(info);
@@ -1362,20 +1422,55 @@
     el('#slw-viewers').textContent = '—';
     return true;
   }
+  var scheduledLoadPromise = null, scheduledRetryAt = 0, scheduledFailures = 0, liveReadBlockedUntil = 0;
+  function retryDelay(response, failures) {
+    var header = response && response.headers && response.headers.get('Retry-After');
+    var seconds = header ? Number(header) : NaN;
+    if (header && !isFinite(seconds)) { var date = Date.parse(header); if (isFinite(date)) seconds = Math.max(1, (date - Date.now()) / 1000); }
+    var fallback = response && response.status === 429 ? 60000 : Math.pow(2, Math.min(5, failures)) * 5000;
+    return Math.min(response && response.status === 429 ? 600000 : 120000, Math.max(5000, isFinite(seconds) ? seconds * 1000 : fallback));
+  }
+  function noteLiveReadLimit(response, failures) {
+    if (!response || response.status !== 429) return;
+    liveReadBlockedUntil = Math.max(liveReadBlockedUntil, Date.now() + retryDelay(response, failures) + 150);
+    setSourceNote('live feed · reconnecting');
+  }
+  // A stalled read must not hold the entire desk open indefinitely.
+  function timedFetch(url,options,ms) {
+    var controller=new AbortController();
+    var timer=setTimeout(function(){controller.abort();},ms);
+    return fetch(url,Object.assign({},options,{signal:controller.signal})).then(function(r){
+      return r.text().then(function(text){
+        return {ok:r.ok,status:r.status,headers:r.headers,json:function(){return Promise.resolve().then(function(){return JSON.parse(text);});}};
+      });
+    }).finally(function(){clearTimeout(timer);});
+  }
   function loadScheduledLive() {
     if (!HANDLE) return Promise.resolve(null);
+    if (scheduledLoadPromise) return scheduledLoadPromise;
+    if (Date.now() < scheduledRetryAt || Date.now() < liveReadBlockedUntil) return Promise.resolve(scheduledLive);
     var endpoint = '/wp-json/sml-scheduled-live/v1/creator/' + encodeURIComponent(HANDLE)
       + (STREAM_ID ? '/' + encodeURIComponent(STREAM_ID) : '');
-    return fetch(endpoint, { credentials: 'same-origin', cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    scheduledLoadPromise = timedFetch(endpoint, { credentials: 'same-origin', cache: 'no-store' },12000)
+      .then(function (r) {
+        if (!r.ok) {
+          if (r.status === 404) { scheduledLive = null; scheduledFailures = 0; scheduledRetryAt = 0; }
+          else { scheduledFailures += 1; scheduledRetryAt = Date.now() + retryDelay(r, scheduledFailures); noteLiveReadLimit(r, scheduledFailures); }
+          return null;
+        }
+        scheduledFailures = 0; scheduledRetryAt = 0;
+        return r.json();
+      })
       .then(function (data) {
-        scheduledLive = data && data.id ? data : null;
+        if (data && data.id && (!STREAM_ID || String(data.id) === STREAM_ID)) scheduledLive = data;
         if (scheduledLive) paintScheduledAbout(scheduledLive);
         /* A public scheduled room is intentionally open before video starts. */
         paintComposer();
         return scheduledLive;
       })
-      .catch(function () { return scheduledLive; });
+      .catch(function () { scheduledFailures += 1; scheduledRetryAt = Date.now() + retryDelay(null, scheduledFailures); return scheduledLive; })
+      .then(function (value) { scheduledLoadPromise = null; return value; });
+    return scheduledLoadPromise;
   }
   function setSourceNote(n) { window.__slwSrcNote = n; var mh = root.querySelector('.slw-menu .mh span'); if (mh) mh.textContent = n; }
   function setPlaybackAvailable(available) {
@@ -1399,11 +1494,13 @@
   }
   function paintPlayBtn() {
     var b = el('#slw-play');
+    b.setAttribute('aria-label',P.playing?'Pause':'Play');
     b.textContent = P.playing ? '❚❚' : '▶';
     b.classList.toggle('play', !P.playing);
   }
   function paintVolBtn() {
     var v = el('#slw-vol');
+    v.setAttribute('aria-label',P.muted?'Unmute':'Mute');
     v.className = 'slw-vol' + (P.muted ? ' muted' : '');
     v.innerHTML = P.muted ? '<span class="g">◂✕</span><span class="ml">MUTED · TAP FOR SOUND</span>' : '<span class="g">◂))</span><span class="bar"><i></i></span>';
   }
@@ -1425,13 +1522,15 @@
       paintPlayBtn(); return;
     }
     if (P.mode === 'yt' && P.yt) { P.playing ? P.yt.pauseVideo() : P.yt.playVideo(); }
-    else if (P.mode === 'slot' && P.video) { P.playing ? P.video.pause() : P.video.play(); }
+    else if (P.mode === 'slot' && P.video) { if(P.playing)P.video.pause();
+      else {var target=P.video;target.play().catch(function(){if(P.video===target)phState('PLAYBACK PAUSED','Tap play to resume');});} }
   }
   function toggleMute() {
     if (P.mode === 'multi') {
       P.muted = !P.muted;
       /* mute toggles the MAIN screen only — side screens stay muted by design */
       multiCmd(function (isMain, ifr, v) { if (!isMain) return; if (ifr) ytPost(ifr, P.muted ? 'mute' : 'unMute'); if (v) v.muted = P.muted; });
+      MS.userSound = !P.muted; msPaintSound();
       paintVolBtn(); return;
     }
     if (P.mode === 'yt' && P.yt) { P.muted ? P.yt.unMute() : P.yt.mute(); P.muted = !P.muted; }
@@ -1459,18 +1558,48 @@
     }
     toggleMute();
   };
-  /* LIVE LOOP chip snaps to the live edge; progress bar seeks in the DVR window */
-  root.querySelector('.slw-loopchip').style.cursor = 'pointer';
-  root.querySelector('.slw-loopchip').addEventListener('click', function () {
-    if (P.mode === 'yt' && P.yt && P.dur) P.yt.seekTo(P.dur, true);
-    else if (P.mode === 'slot' && P.video && P.video.seekable && P.video.seekable.length) P.video.currentTime = P.video.seekable.end(P.video.seekable.length - 1);
+  // HLS timestamps can begin hours after zero. Seek within the latest contiguous live window.
+  function seekWindow(v){
+    var ranges=v.seekable;
+    if(Number.isFinite(v.duration) && v.duration>0 && (!ranges || !ranges.length || ranges.start(0)===0))
+      return {start:0,end:v.duration};
+    if(!ranges || !ranges.length)return null;
+    var index=ranges.length-1,start=ranges.start(index),end=ranges.end(index);
+    return Number.isFinite(start)&&Number.isFinite(end)&&end>start?{start:start,end:end}:null;
+  }
+  function seekFraction(frac){
+    if(!Number.isFinite(frac))return;
+    frac=Math.min(1,Math.max(0,frac));
+    if(P.mode==='yt' && P.yt && P.dur)P.yt.seekTo(frac*P.dur,true);
+    if(P.mode!=='slot'||!P.video)return;
+    var win=seekWindow(P.video);if(!win)return;
+    var target=win.start+frac*(win.end-win.start);
+    if(!Number.isFinite(P.video.duration)||win.start>0){
+      var sync=P.hls && P.hls.liveSyncPosition;
+      var edge=Number.isFinite(sync)&&sync>=win.start&&sync<win.end?sync:Math.max(win.start,win.end-1);
+      target=Math.min(target,edge);
+    }
+    try{P.video.currentTime=target;}catch(e){setSourceNote('Playback window changed. Try again.');}
+  }
+  var progress=root.querySelector('.slw-prog'),edgeChip=root.querySelector('.slw-loopchip');
+  progress.tabIndex=0;progress.setAttribute('role','slider');progress.setAttribute('aria-label','Playback position');
+  progress.setAttribute('aria-valuemin','0');progress.setAttribute('aria-valuemax','100');progress.setAttribute('aria-valuenow','0');
+  edgeChip.tabIndex=0;edgeChip.setAttribute('role','button');edgeChip.style.cursor='pointer';
+  edgeChip.addEventListener('click',function(){seekFraction(1);});
+  edgeChip.addEventListener('keydown',function(e){
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();edgeChip.click();}
   });
-  root.querySelector('.slw-prog').addEventListener('click', function (e) {
-    if (P.mode === 'none' || !P.dur) return;
-    var r = e.currentTarget.getBoundingClientRect();
-    var frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    if (P.mode === 'yt' && P.yt) P.yt.seekTo(frac * P.dur, true);
-    else if (P.mode === 'slot' && P.video) P.video.currentTime = frac * P.dur;
+  progress.addEventListener('click',function(e){
+    var r=progress.getBoundingClientRect();if(r.width>0)seekFraction((e.clientX-r.left)/r.width);
+  });
+  progress.addEventListener('keydown',function(e){
+    var delta={ArrowLeft:-5,ArrowRight:5,ArrowDown:-5,ArrowUp:5}[e.key];
+    if(!delta && e.key!=='Home' && e.key!=='End')return;
+    e.preventDefault();
+    if(!delta)return seekFraction(e.key==='End'?1:0);
+    var win=P.mode==='slot'&&P.video?seekWindow(P.video):null;
+    if(win)seekFraction((P.video.currentTime-win.start+delta)/(win.end-win.start));
+    else if(P.dur)seekFraction((P.cur+delta)/P.dur);
   });
 
   function mountYT(id) {
@@ -1516,17 +1645,47 @@
     v.muted = true; v.autoplay = true; v.playsInline = true;
     media.innerHTML = ''; media.appendChild(v);
     P.video = v;
-    v.addEventListener('playing', function () { P.playing = true; phHide(); paintPlayBtn(); setSourceNote('source: Loop stream'); el('#slw-viewers').textContent = '—'; });
-    v.addEventListener('pause', function () { P.playing = false; paintPlayBtn(); });
-    v.addEventListener('error', function () { teardown(); offline('The live stream could not be loaded.'); });
+    v.addEventListener('playing', function () { if(P.video!==v)return; P.playing = true; phHide(); paintPlayBtn(); setSourceNote('source: Loop stream'); });
+    v.addEventListener('pause', function () { if(P.video!==v)return; P.playing = false; paintPlayBtn(); });
+    var stallTimer=0;
+    function stalled(){
+      if(stallTimer || v.paused || v.ended || v.seeking)return;
+      var position=v.currentTime;
+      stallTimer=setTimeout(function(){
+        stallTimer=0;
+        if(P.video!==v || v.paused || v.ended || document.hidden || v.seeking || v.currentTime!==position)return;
+        phState('BUFFERING',navigator.onLine===false?'Waiting for a connection':'Waiting for video data');
+        if(P.hls && recovered<2){recovered++;try{P.hls.startLoad(position);}catch(e){retryPlayer();}}
+      },6000);
+    }
+    function clearStall(){clearTimeout(stallTimer);stallTimer=0;}
+    v.addEventListener('waiting',stalled);v.addEventListener('stalled',stalled);
+    v.addEventListener('playing',clearStall);v.addEventListener('pause',clearStall);
+    var recovered=0;
+    function retryPlayer(){
+      if(P.video!==v)return;
+      clearStall();teardown();
+      phState('PLAYBACK INTERRUPTED','Checking the stream again…');
+      setTimeout(function(){if(!document.hidden && P.mode==='none')pollFeeds();},5000);
+    }
+    v.addEventListener('error',retryPlayer);
     var isHls = /\.m3u8($|\?)/.test(url);
     if (isHls && !v.canPlayType('application/vnd.apple.mpegurl')) {
       var go = function () {
-        if (window.Hls && window.Hls.isSupported()) { var h = new Hls(); h.loadSource(url); h.attachMedia(v); }
+        if (P.video !== v) return; /* torn down while hls.js was still loading */
+        if (window.Hls && window.Hls.isSupported()) { var h=new Hls(); P.hls=h;
+          h.on(Hls.Events.ERROR,function(_,data){
+            if(P.video!==v || P.hls!==h || !data || !data.fatal)return;
+            if(++recovered>2){retryPlayer();return;}
+            if(data.type===Hls.ErrorTypes.MEDIA_ERROR){try{h.recoverMediaError();}catch(e){retryPlayer();}}
+            else if(data.type===Hls.ErrorTypes.NETWORK_ERROR)setTimeout(function(){if(P.hls===h){try{h.startLoad();}catch(e){retryPlayer();}}},1500*recovered);
+            else retryPlayer();
+          });
+          try{h.loadSource(url);h.attachMedia(v);}catch(e){retryPlayer();} /* kept so teardown can free it */ }
         else v.src = url;
       };
       if (window.Hls) go();
-      else { var hs = document.createElement('script'); hs.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js'; hs.onload = go; document.head.appendChild(hs); }
+      else { var hs = document.createElement('script'); hs.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js'; hs.onload = go; hs.onerror=retryPlayer; document.head.appendChild(hs); }
     } else v.src = url;
     P.muted = true; paintVolBtn();
   }
@@ -1535,8 +1694,7 @@
     mountSlot(String(info.recording_url));
     setBroadcastState('offline');
     setSourceNote('saved live replay');
-    var heading = root.querySelector('.slw-titleblk h1');
-    if (heading && info.title) heading.textContent = info.title;
+    if (info.title) fitBroadcastTitle(info.title);
     var eyebrow = root.querySelector('.slw-titleblk .ep span');
     if (eyebrow) eyebrow.textContent = 'RECORDED LIVE · REPLAY';
     paintScheduledAbout(info);
@@ -1544,6 +1702,10 @@
   }
   function teardown() {
     if (P.yt && P.yt.destroy) try { P.yt.destroy(); } catch (e) {}
+    /* an hls.js instance left alive keeps downloading the ended stream */
+    var old=P.video; P.video=null;
+    if (P.hls) { var h=P.hls;P.hls=null;try { h.destroy(); } catch (e) {} }
+    if(old && old.pause){try{old.pause();old.removeAttribute('src');old.load();}catch(e){}}
     P.yt = null; P.video = null; P.mode = 'none'; P.dur = 0; P.playing = false;
     media.innerHTML = '';
   }
@@ -1554,8 +1716,7 @@
     setBroadcastState('offline');
     setSourceNote('off air');
     el('#slw-clock').textContent = '—';
-    var heading = root.querySelector('.slw-titleblk h1');
-    if (heading) heading.textContent = defaultBroadcastTitle;
+    fitBroadcastTitle(defaultBroadcastTitle);
     var eyebrow = root.querySelector('.slw-titleblk .ep span');
     if (eyebrow) eyebrow.textContent = defaultBroadcastEyebrow;
     phState('NOT LIVE RIGHT NOW', (reason ? reason + ' ' : '') + 'No stream video is available until the creator starts a live broadcast.');
@@ -1588,16 +1749,78 @@
   var LAYOUTS = [3, 2, 1];
   function screenHTML(src, i, isMain) {
     var media = src.kind === 'yt'
-      ? '<iframe src="https://www.youtube-nocookie.com/embed/' + esc(src.id) + '?autoplay=1&mute=' + (isMain ? 0 : 1) + '&controls=0&playsinline=1&rel=0&modestbranding=1&enablejsapi=1" allow="autoplay; encrypted-media; picture-in-picture" title="' + esc(src.label) + '"></iframe>'
-      : '<video src="' + esc(src.url) + '" autoplay playsinline ' + (isMain ? '' : 'muted ') + '></video>';
+      ? '<iframe src="https://www.youtube-nocookie.com/embed/' + esc(src.id) + '?autoplay=1&mute=' + (isMain && !P.muted ? 0 : 1) + '&controls=0&playsinline=1&rel=0&modestbranding=1&enablejsapi=1" allow="autoplay; encrypted-media; picture-in-picture" title="' + esc(src.label) + '"></iframe>'
+      /* no src here: msAttachHls() gives every slot screen hls.js (only Safari plays .m3u8 from a bare src) and all start muted */
+      : '<video data-hls="' + esc(src.url) + '" autoplay playsinline muted></video>';
     var sideClass = '';
     if (!isMain) { var sideN = 0; for (var k = 0; k < MS.sources.length; k++) { if (k === MS.mainIdx) continue; if (k === i) break; sideN++; } sideClass = sideN === 1 ? ' side2' : ' side1'; }
     return '<div class="slw-scr' + (isMain ? ' main' : sideClass) + '" data-scr="' + i + '">' + media +
       '<span class="tag">' + (isMain ? '<i></i>' : '') + esc(src.label) + '</span>' +
-      '<span class="aud">' + (isMain ? '◂)) audio' : 'muted') + '</span>' +
+      '<span class="aud">' + (isMain && !P.muted ? '◂)) audio' : 'muted') + '</span>' +
+      (isMain ? '<button type="button" class="slw-unmute" style="position:absolute;left:50%;bottom:16%;transform:translateX(-50%);z-index:6;padding:10px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(8,12,18,.86);color:#fff;font:700 13px/1 inherit;letter-spacing:.4px;cursor:pointer;display:' + (P.muted ? 'block' : 'none') + '">TAP FOR SOUND</button>' : '') +
       (isMain ? '' : '<button class="promote" title="Watch this screen big"><span>WATCH BIG ↗</span></button>') + '</div>';
   }
+  /* hls.js for every slot screen. Instances are tracked so a repaint, a removed screen or a feed that
+     ends frees its downloads; MS.gen cancels an attach that was still waiting for the library. */
+  function msDestroyHls() {
+    (MS.hls || []).forEach(function (h) { try { h.destroy(); } catch (e) {} });
+    MS.hls = [];
+    MS.gen = (MS.gen || 0) + 1;
+    Array.prototype.forEach.call(media.querySelectorAll('video[data-hls]'), function (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} });
+  }
+  function msWithHls(cb) {
+    if (window.Hls) { cb(); return; }
+    if (msWithHls.q) { msWithHls.q.push(cb); return; }
+    msWithHls.q = [cb];
+    var done = function () { var q = msWithHls.q || []; msWithHls.q = null; q.forEach(function (f) { f(); }); };
+    var hs = document.createElement('script'); hs.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js'; hs.onload = done; hs.onerror = done; document.head.appendChild(hs);
+  }
+  function msPaintSound() {
+    var main = media.querySelector('.slw-scr.main'); if (!main) return;
+    var aud = main.querySelector('.aud'); if (aud) aud.textContent = P.muted ? 'muted' : '◂)) audio';
+    var ub = main.querySelector('.slw-unmute'); if (ub) ub.style.display = P.muted ? 'block' : 'none';
+  }
+  function msAttachHls() {
+    var gen = MS.gen;
+    Array.prototype.forEach.call(media.querySelectorAll('video[data-hls]'), function (v) {
+      var url = v.getAttribute('data-hls');
+      var isMain = !!(v.parentNode && v.parentNode.classList.contains('main'));
+      v.muted = !(isMain && !P.muted);
+      var play = function () {
+        var p = v.play();
+        if (p && p.catch) p.catch(function () {
+          /* the browser refused sound without a tap: fall back to muted and show TAP FOR SOUND again */
+          if (v.muted) return;
+          v.muted = true;
+          if (isMain) { P.muted = true; MS.userSound = false; paintVolBtn(); msPaintSound(); }
+          var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {});
+        });
+      };
+      if (!/\.m3u8($|\?)/.test(url) || v.canPlayType('application/vnd.apple.mpegurl')) { v.src = url; play(); return; }
+      msWithHls(function () {
+        if (gen !== MS.gen) return; /* repainted or unmounted while hls.js was loading */
+        if (window.Hls && window.Hls.isSupported()) {
+          var h = new window.Hls(); h.loadSource(url); h.attachMedia(v);
+          var recovered=false;
+          h.on(window.Hls.Events.MANIFEST_PARSED, function(){if(gen===MS.gen)play();});
+          h.on(window.Hls.Events.ERROR, function (ev, data) { if(gen!==MS.gen || !data || !data.fatal)return;
+            if(!recovered){
+              recovered=true;
+              try{
+                if(data.type===window.Hls.ErrorTypes.MEDIA_ERROR){h.recoverMediaError();return;}
+                if(data.type===window.Hls.ErrorTypes.NETWORK_ERROR){h.startLoad();return;}
+              }catch(e){}
+            }
+            setSourceNote('A screen lost its connection');
+           });
+          MS.hls.push(h);
+        } else { v.src = url; play(); }
+      });
+    });
+  }
   function mountMulti(sources) {
+    /* phones never get three screens (same cap as the /live/{handle}/ slots page) */
+    if (window.matchMedia && window.matchMedia('(max-width: 820px)').matches) sources = sources.slice(0, 2);
     var key = sources.map(function (s2) { return s2.kind + ':' + (s2.id || s2.url); }).join('|');
     if (MS.on && MS.key === key) return;
     teardown();
@@ -1605,15 +1828,15 @@
     setPlaybackAvailable(true);
     setBroadcastState('live');
     MS.on = true; MS.key = key; MS.sources = sources;
+    /* every screen starts muted so autoplay is never blocked; once the viewer has tapped for sound it stays on across repaints */
+    P.muted = !MS.userSound;
     if (MS.mainIdx >= sources.length) MS.mainIdx = 0;
     paintMulti();
     phHide();
     setSourceNote('source: ' + sources.length + '-screen stream');
     var lb = el('#slw-laybtn'); if (lb) { lb.classList.add('show'); lb.textContent = 'LAYOUT ' + MS.layout + '-UP'; }
     S.playing = true; P.playing = true; paintPlayBtn();
-    /* main starts with audio on (a user gesture opened the page); browsers may still gate it —
-       the volume button reads the truth and unmutes on tap */
-    P.muted = false; paintVolBtn();
+    paintVolBtn();
     /* the click shield must not sit over the promote buttons */
     shield.style.display = 'none';
   }
@@ -1622,7 +1845,11 @@
     frameEl.classList.add('multi', 'clear');
     frameEl.classList.remove('lay1', 'lay2', 'lay3');
     frameEl.classList.add('lay' + Math.min(MS.layout, MS.sources.length));
+    msDestroyHls();
     media.innerHTML = MS.sources.map(function (s2, i) { return screenHTML(s2, i, i === MS.mainIdx); }).join('');
+    msAttachHls();
+    var unmuteBtn = media.querySelector('.slw-unmute');
+    if (unmuteBtn) unmuteBtn.onclick = function () { if (P.muted) toggleMute(); };
     Array.prototype.forEach.call(media.querySelectorAll('.promote'), function (b) {
       b.onclick = function () {
         MS.mainIdx = +b.parentNode.getAttribute('data-scr');
@@ -1636,6 +1863,7 @@
     _unmountMultiExtra();
     frameEl.classList.remove('multi', 'lay1', 'lay2', 'lay3');
     var lb = el('#slw-laybtn'); if (lb) lb.classList.remove('show');
+    msDestroyHls();
     media.innerHTML = '';
     P.mode = 'none';
   }
@@ -1656,6 +1884,8 @@
   /* creator-pinned extra screens: media-library-free, stored as WP option via the orbit-style tag trick is
      overkill — for now ?screens=ytid1,ytid2 (admin testing) + slot playbacks; the settings UI lands with P7 */
   function extraScreens() {
+    /* admins only (the loader prints window.SML_LW_ADMIN; absent = off): a shared link must not be able to put outside videos beside a creator's stream */
+    if (!window.SML_LW_ADMIN) return [];
     var q2 = qs('screens');
     if (!q2) return [];
     return q2.split(',').map(function (x, i) { x = x.replace(/[^A-Za-z0-9_-]/g, ''); return x ? { kind: 'yt', id: x, label: 'SCREEN ' + (i + 2) } : null; }).filter(Boolean).slice(0, 2);
@@ -1663,19 +1893,44 @@
   var _origTeardown = teardown;
   teardown = function () { unmountMulti(); _origTeardown(); };
 
+  var feedPollPromise = null, feedRetryAt = 0, feedFailures = 0;
   function pollFeeds() {
+    if (feedPollPromise) return feedPollPromise;
+    if (Date.now() < feedRetryAt || Date.now() < liveReadBlockedUntil) return Promise.resolve(null);
     /* A permanent stream URL must never jump to a different, newer broadcast
        by the same creator. Once its recorder attaches a real replay asset,
        this page plays that asset; otherwise it remains the scheduled/off-air
        page for this exact stream. */
     if (STREAM_ID && scheduledLive && scheduledLive.recording_status === 'ready') {
       mountRecording(scheduledLive);
-      return;
+      return Promise.resolve(null);
     }
-    fetch('/wp-json/sml-live/v1/feeds/' + HANDLE, { credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
+    feedPollPromise = timedFetch('/wp-json/sml-live/v1/feeds/' + HANDLE, { credentials: 'same-origin', cache: 'no-store' },12000)
+      .then(function (r) {
+        if (!r.ok) {
+          feedFailures += 1;
+          feedRetryAt = Date.now() + retryDelay(r, feedFailures);
+          noteLiveReadLimit(r, feedFailures);
+          /* Edge throttles and bot challenges are transient transport errors,
+             not evidence that the room went offline. Keep the current player
+             and scheduled placeholder intact until a successful poll. */
+          return null;
+        }
+        feedFailures = 0; feedRetryAt = 0;
+        return r.json();
+      })
       .then(function (d) {
-        var live = (d && d.live && (!STREAM_ID || (scheduledLive && scheduledLive.status === 'scheduled'))) ? (d.slots || []).filter(function (s2) { return s2.live && s2.playback; }) : [];
+        if (!d) return;
+        if(typeof d.live!=='boolean' || !Array.isArray(d.slots))throw Error('Invalid feed');
+        var exactStream = !STREAM_ID || (scheduledLive && String(scheduledLive.id) === STREAM_ID && /^(scheduled|live)$/.test(String(scheduledLive.status || '')));
+        if(exactStream && (Array.isArray(d.tickers) || d.ticker)){
+          setDeskTickers(Array.isArray(d.tickers) && d.tickers.length?d.tickers:(d.ticker?[d.ticker]:[]));
+        }
+        var live = exactStream ? (d.slots || []).filter(function (s2) { return s2.live && s2.playback; }) : [];
+        if (exactStream && (d.live || d.slots.some(function(s){return s.live;})) && !live.length) {
+          setSourceNote('Waiting for playback URL');
+          return;
+        }
         var extra = extraScreens();
         /* multi-screen: 2+ live slots, or a primary + creator-pinned screens */
         if (live.length >= 2 || (live.length >= 1 && extra.length)) {
@@ -1691,10 +1946,10 @@
         offline('');
       })
       .catch(function () {
-        if (P.mode !== 'none') teardown();
-        if (showScheduledPlaceholder(scheduledLive)) return;
-        offline('Live status is temporarily unavailable.');
-      });
+        feedFailures += 1; feedRetryAt = Date.now() + retryDelay(null, feedFailures);
+        /* A failed poll must not tear down a working stream. */
+      }).then(function (value) { feedPollPromise = null; return value; });
+    return feedPollPromise;
   }
   if (window.SML_LW_FORCE_SIM) {
     setPlaybackAvailable(true);
@@ -1704,7 +1959,16 @@
     setPlaybackAvailable(false);
     setBroadcastState('offline');
     loadScheduledLive().then(pollFeeds);
-    setInterval(function () { loadScheduledLive().then(pollFeeds); }, 20000);
+    function updateSource(){
+      if(!document.hidden && navigator.onLine!==false)loadScheduledLive().then(pollFeeds);
+    }
+    setInterval(updateSource,20000);
+    window.addEventListener('online',function(){
+      if(document.hidden)return;
+      updateSource();beat();pollQuote();pollTape();pollChat(true);pollQA();
+      if(G.mode==='lobby')loadLobby();else pollTable();
+    });
+    document.addEventListener('visibilitychange',updateSource);
   }
   /* real clock + progress once a source is mounted */
   setInterval(function () {
@@ -1723,15 +1987,19 @@
       cur = P.yt.getCurrentTime() || 0; dur = P.yt.getDuration() || 0;
       if (!SIM && !P.titleSet && P.yt.getVideoData) {
         var vd = P.yt.getVideoData();
-        if (vd && vd.title) { root.querySelector('.slw-titleblk h1').textContent = vd.title; P.titleSet = true; }
+        if (vd && vd.title) { fitBroadcastTitle(vd.title); P.titleSet = true; }
       }
     }
-    else if (P.mode === 'slot' && P.video) { cur = P.video.currentTime || 0; dur = (P.video.seekable && P.video.seekable.length) ? P.video.seekable.end(P.video.seekable.length - 1) : (P.video.duration || 0); }
+    else if(P.mode==='slot' && P.video){
+      var win=seekWindow(P.video);
+      cur=Math.max(0,(P.video.currentTime||0)-(win?win.start:0));dur=win?win.end-win.start:0;
+    }
     P.cur = cur; P.dur = dur;
     el('#slw-clock').textContent = hms(Math.floor(cur));
     el('#slw-elapsed').textContent = hms(Math.floor(cur));
     if (dur > 0) {
-      var pct = Math.max(0, Math.min(100, cur / dur * 100)) * 0.96;
+      var pct=Math.max(0,Math.min(100,cur/dur*100));
+      progress.setAttribute('aria-valuenow',String(Math.round(pct)));
       el('#slw-pfill').style.width = pct.toFixed(2) + '%';
       el('#slw-phead').style.left = pct.toFixed(2) + '%';
     }
@@ -1745,8 +2013,12 @@
     opts.headers = opts.headers || {};
     if (NONCE) opts.headers['X-WP-Nonce'] = NONCE;
     if (opts.body && !opts.headers['Content-Type']) opts.headers['Content-Type'] = 'application/json';
-    return fetch('/wp-json' + path, opts).then(function (r) {
-      return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }, function () { return { ok: r.ok, status: r.status, j: null }; });
+    var read=!opts.method || opts.method==='GET';
+    if(read && navigator.onLine===false)return Promise.resolve({ok:false,status:0,j:null});
+    if(read && Date.now()<liveReadBlockedUntil) return Promise.resolve({ok:false,status:429,j:null});
+    return timedFetch('/wp-json'+path,opts,read?10000:30000).then(function (r) {
+      if(r.status===429)noteLiveReadLimit(r,1);
+      return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }, function () { return { ok: false, status: r.status, j: null }; });
     });
   }
   function relTime(s2) {
@@ -1781,13 +2053,13 @@
     ).trim().replace(/^@/, '');
     if (!name) name = 'StockMarketLoop User';
     var text = String(m.message || m.text || m.body || '');
-    var id = 'r' + String(m.id != null ? m.id : (m.at || m.time || m.created || '') + name + text.slice(0, 12));
+    var id='r'+encodeURIComponent(String(m.id!=null?m.id:(m.at||m.time||m.created||'')+name+text.slice(0,12))).replace(/'/g,'%27');
     return { sc: String(m.message_type || m.kind || '') === 'superchat', id: id, rawId: m.id, uid: parseInt(m.user_id || m.uid || 0, 10) || 0, ini: (m.initials || name.slice(0, 2)).toUpperCase(), h: name, tx: text, at: relTime(m.at || m.time || m.created || ''), replies: [], avatar: m.avatar || m.avatar_url || '' };
   }
   var threadCountsPending = false, threadCountsAt = 0;
   function refreshThreadCounts(force) {
     if (SIM || threadCountsPending) return;
-    if (!force && Date.now() - threadCountsAt < 2000) return;
+    if (!force && Date.now() - threadCountsAt < 8500) return;
     var ids = S.msgs.filter(function (m) { return !m.sys && m.rawId != null; }).map(function (m) { return String(m.rawId); });
     if (!ids.length) return;
     threadCountsPending = true;
@@ -1829,30 +2101,46 @@
       else renderFeed();
     });
   }
-  function pollChat() {
+  var chatInFlight=false,chatAgain=false,chatFailures=0,chatNext=0;
+  function pollChat(force) {
+    if(chatInFlight){if(force===true)chatAgain=true;return;}
+    if(Date.now()<chatNext)return;
     if (SIM || document.hidden || S.chatHold) return;
     /* full-window fetch + client dedupe — the `after` param's semantics are unverified,
        and 50 rows every 2.5s is a trivial payload */
-    api('/sml-live-chat/v1/room/' + CHAT_ROOM + '/messages?limit=50').then(function (res) {
+    chatInFlight=true;
+    return api('/sml-live-chat/v1/room/' + CHAT_ROOM + '/messages?limit=50').then(function (res) {
+      if(!res.ok || !Array.isArray(res.j && (res.j.messages||res.j.items))) throw Error('Chat delayed');
+      chatFailures=0;chatNext=0;
       var list = (res.j && (res.j.messages || res.j.items)) || [];
       var added = false, liveIds = {}, minId = Infinity;
       list.forEach(function (raw) { if (raw.id != null) { liveIds[String(raw.id)] = 1; var n = parseInt(raw.id, 10); if (n < minId) minId = n; } });
       /* a message that should be inside the server window but isn't any more was removed */
+      if(list.some(function(row){return !row || typeof row!=='object';}))throw Error();
       var beforeN = S.msgs.length;
+      if(list.length<50)minId=0;
+      seen=Object.create(null);
       S.msgs = S.msgs.filter(function (m) { if (m.rawId == null || m.sys) return true; var n = parseInt(m.rawId, 10); if (!(n >= minId)) return true; return !!liveIds[String(m.rawId)]; });
       if (S.msgs.length !== beforeN) added = true;
-      list.forEach(function (raw) {
+      S.msgs.forEach(function(m){seen[m.id]=m;});
+      list.slice(-24).forEach(function (raw) {
         var m = mapMsg(raw);
+        if(seen[m.id] && seen[m.id].tx!==m.tx){seen[m.id].tx=m.tx;added=true;}
         if (seen[m.id]) return;
-        seen[m.id] = 1;
+        seen[m.id] = m;
         S.msgs.push(m);
         added = true;
         if (raw.id != null) chatCursor = String(raw.id);
       });
       if (added) { S.msgs = S.msgs.slice(-24); renderFeed(); }
       el('#slw-chat-empty').style.display = S.msgs.length ? 'none' : '';
-      refreshThreadCounts(false);
-    }).catch(function () {});
+      refreshThreadCounts(added);
+    }).catch(function () {
+      chatNext=Date.now()+Math.min(30000,3000*Math.pow(2,chatFailures++));
+    }).finally(function(){
+      chatInFlight=false;
+      if(chatAgain){chatAgain=false; pollChat();}
+    });
   }
   /* composer: live gate states from the wallet */
   var gateState = null;
@@ -1929,7 +2217,7 @@
     var done = function (ok, msg) {
       sendBusy = false;
       el('#slw-csend').textContent = 'Send';
-      if (ok) { input.value = ''; chatCursor = ''; pollChat(); }
+      if (ok) { if(input.value.trim()===v)input.value = ''; chatCursor = ''; pollChat(true); }
       else if (msg) {
         var row = el('#slw-gaterow');
         row.style.display = '';
@@ -1948,6 +2236,7 @@
       if (res.j && res.j.code === 'sml_empty_message') {
         return post({ message: v }).then(function (r2) {
           if (r2.ok) return done(true);
+          if(!r2.j || r2.j.code!=='sml_empty_message')return done(false,'Message unconfirmed. Check chat before retrying.');
           return post({ text: v }).then(function (r3) { done(r3.ok, r3.ok ? null : (r3.j && r3.j.message) || 'Message did not send — try again.'); });
         });
       }
@@ -1986,7 +2275,7 @@
       body = '<div class="gp-lbl">HOW LONG · pick a length, send, then record in the Speak tab</div><div class="gp-tiers">' + (voiceOff ? '<div class="gp-note">This creator has Voice Super Chat turned off.</div>' : (tiers.length ? tiers.map(function (t) { var lv = t.level || null; return '<button type="button" class="gp-tier' + (t.slug === GIFT.tier ? ' on' : '') + (t.locked ? ' locked' : '') + '" data-gift-tier="' + esc(t.slug) + '"' + (t.locked ? ' disabled' : '') + '><b>' + (t.seconds || '') + ' seconds</b><span>' + Number(t.loop_bucks).toLocaleString() + ' LB' + (lv ? ' · <i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + esc(lv.color) + ';vertical-align:middle"></i> ' + esc(lv.label) : '') + '</span></button>'; }).join('') : '<div class="gp-note">No voice lengths are set up for this stream.</div>')) + '</div>';
     }
     pop.innerHTML = head('<span class="gp-bal">' + bal.toLocaleString() + ' LB</span>') + tabs + body +
-      '<input class="gp-msg" id="slw-giftmsg" maxlength="' + (st.message_limit || 200) + '" placeholder="' + (GIFT.mode === 'voice' ? 'What do you want to talk about? (optional)' : 'Your message to the creator (optional, ' + (st.message_limit || 200) + ' characters)') + '" value="' + esc((el('#slw-cin') && el('#slw-cin').value) || '') + '">' +
+      '<input class="gp-msg" id="slw-giftmsg" maxlength="' + (st.message_limit || 200) + '" placeholder="' + (GIFT.mode === 'voice' ? 'What do you want to talk about? (optional)' : 'Your message to the creator (optional, ' + (st.message_limit || 200) + ' characters)') + '" value="' + esc(el('#slw-giftmsg')?el('#slw-giftmsg').value:((el('#slw-cin') && el('#slw-cin').value) || '')) + '">' +
       '<div class="gp-row"><button type="button" class="gp-send" data-gift-send' + (!cost || short > 0 || GIFT.busy ? ' disabled' : '') + '>' + (GIFT.busy ? 'Sending…' : (cost ? (GIFT.mode === 'voice' ? '🎤 Send Voice Super Chat · ' : 'Send Super Chat · ') + Number(cost).toLocaleString() + ' LB' : 'Pick an amount')) + '</button>' +
       (short > 0 ? '<a class="gp-top" href="' + esc(o.store_url || '/wallet/') + '">' + short.toLocaleString() + ' LB short · top up</a>' : '') + '</div>' +
       (GIFT.note ? '<div class="gp-note' + (GIFT.note.indexOf('!') === 0 ? ' bad' : '') + '">' + esc(GIFT.note.replace(/^!/, '')) + '</div>' : '') +
@@ -2015,10 +2304,11 @@
     GIFT.busy = true; GIFT.note = ''; giftRender();
     api('/sml-superchat/v1/gift', { method: 'POST', body: JSON.stringify(body) }).then(function (res) {
       GIFT.busy = false;
+      if(res.ok && (!res.j || typeof res.j!=='object' || res.j.ok===false))throw Error();
       if (!res.ok) { GIFT.note = '!' + ((res.j && res.j.message) || 'The gift did not go through.'); giftRender(); return; }
       var j = res.j || {};
       if (GIFT.opts && typeof j.balance === 'number') GIFT.opts.balance = j.balance;
-      if (el('#slw-cin')) el('#slw-cin').value = '';
+      if (el('#slw-cin') && el('#slw-cin').value.trim()===msg)el('#slw-cin').value='';
       chatCursor = ''; pollChat(); loadWallet();
       if (j.mode === 'voice' && j.token) {
         /* recorded voice Super Chat (owner design 2026-09-15): nothing is live. The pass is bought; the Speak tab's
@@ -2033,7 +2323,7 @@
       }
       GIFT.note = 'Gift sent — thank you!'; giftRender();
       setTimeout(function () { giftToggle(false); }, 1800);
-    }).catch(function () { GIFT.busy = false; GIFT.note = '!Check your connection and try again.'; giftRender(); });
+    }).catch(function () { GIFT.busy = false; GIFT.note = '!Gift unconfirmed. Check your balance before trying again.'; giftRender(); });
   }
   if (el('#slw-gift')) el('#slw-gift').onclick = function () { giftToggle(); };
   document.addEventListener('click', function (e) {
@@ -2055,7 +2345,7 @@
       Array.prototype.forEach.call(document.querySelectorAll('#slw-giftpop .gp-amt'), function (b) { b.classList.toggle('on', Number(b.getAttribute('data-gift-amt')) === GIFT.amount); });
     }
   });
-  el('#slw-cin').addEventListener('keydown', function (e) { if (e.key === 'Enter') sendChat(); });
+  el('#slw-cin').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.isComposing && !e.repeat) sendChat(); });
   /* wallet chip + gates (Speak balance, chat gate, Play gate) */
   function loadWallet() {
     api('/sml-lb/v1/gates').then(function (res) {
@@ -2066,6 +2356,7 @@
         if (!loadWallet.retry) { loadWallet.retry = setTimeout(function () { loadWallet.retry = null; loadWallet(); }, 15000); }
         return;
       }
+      clearTimeout(loadWallet.retry);loadWallet.retry=null;
       gateState = { loggedIn: !!g.loggedIn, chat: g.gates && g.gates.live_comment, games: g.gates && g.gates.games };
       paintComposer();
       if (S.thread) renderThread();
@@ -2095,33 +2386,43 @@
       var text = q3.text || q3.question || q3.body || '';
       var who = q3.who || q3.author || q3.handle || '';
       var st = String(q3.state || q3.status || 'QUEUED').toUpperCase();
-      return '<div class="slw-q"><div class="vote"><span class="a">▲</span><span class="n">' + votes + '</span></div><div class="bd"><span class="tx">' + esc(text) + '</span><div class="mt"><span class="who">' + esc(who) + '</span><span class="st ' + st.toLowerCase() + '">' + esc(st) + '</span></div></div></div>';
+      return '<div class="slw-q"><div class="vote"><span class="a">▲</span><span class="n">' + esc(String(votes)) + '</span></div><div class="bd"><span class="tx">' + esc(text) + '</span><div class="mt"><span class="who">' + esc(who) + '</span><span class="st ' + st.toLowerCase().replace(/[^a-z-]/g,'') + '">' + esc(st) + '</span></div></div></div>';
     }).join('');
     if (!rows) rows = '<div class="slw-chat-empty" style="display:block">No questions yet. Ask the first — the host answers between trades.</div>';
-    pane.innerHTML = rows +
+    var region=pane.querySelector('[data-questions]');
+    if(region){
+      if(region._rows!==rows){region.innerHTML=rows;region._rows=rows;}
+      return;
+    }
+    pane.innerHTML = '<div data-questions>'+rows+'</div>' +
       '<div class="slw-q-comp"><input class="cin" id="slw-qin" type="text" maxlength="300" placeholder="Ask the desk a question" autocomplete="off"><button class="slw-send" id="slw-qsend">Ask</button></div>';
+    pane.querySelector('[data-questions]')._rows=rows;
     el('#slw-qsend').onclick = askQ;
-    el('#slw-qin').addEventListener('keydown', function (e) { if (e.key === 'Enter') askQ(); });
+    el('#slw-qin').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.isComposing && !e.repeat) askQ(); });
   }
-  function askQ() {
-    var input = el('#slw-qin'), v = input.value.trim();
-    if (!v) return;
-    var tryBodies = [{ question: v }, { text: v }, { message: v }], i = 0;
-    var attempt = function () {
-      if (i >= tryBodies.length) return;
-      api('/sml-engage/v1/ask/' + HANDLE, { method: 'POST', body: JSON.stringify(tryBodies[i++]) }).then(function (res) {
-        if (res.ok) { input.value = ''; pollQA(true); }
-        else if (res.status === 400) attempt();
-      }).catch(function () {});
-    };
-    attempt();
+  var qaEpoch=0,qaPending=false,qaAgain=false;
+  function askQ(){
+    var input=el('#slw-qin'),btn=el('#slw-qsend'),v=input.value.trim();
+    if(!v || btn.disabled)return;
+    btn.disabled=true;btn.textContent='Sending…';
+    return api('/sml-engage/v1/ask/'+HANDLE,{method:'POST',body:JSON.stringify({question:v,text:v,message:v})}).then(function(res){
+      if(!res.ok||!res.j||res.j.ok===false)throw Error();
+      if(input.value.trim()===v)input.value='';
+      qaEpoch++;pollQA(true);
+    }).catch(function(){flashGate('Question unconfirmed. Check the list before retrying.');})
+      .finally(function(){btn.disabled=false;btn.textContent='Ask';});
   }
   function pollQA(force) {
-    if (SIM || (document.hidden && !force)) return;
-    if (S.tab !== 2 && !force) return;
-    api('/sml-engage/v1/live/' + HANDLE).then(function (res) {
-      if (res.j) renderQA(res.j.questions || []);
-    }).catch(function () {});
+    if(SIM || document.hidden || (S.tab!==2 && !force))return;
+    if(qaPending){if(force===true)qaAgain=true;return;}
+    qaPending=true;
+    var seq=qaEpoch;
+    return api('/sml-engage/v1/live/'+HANDLE).then(function(res){
+      if(seq===qaEpoch && res.ok && Array.isArray(res.j && res.j.questions))renderQA(res.j.questions);
+    }).catch(function(){}).finally(function(){
+      qaPending=false;
+      if(qaAgain){qaAgain=false;pollQA(true);}
+    });
   }
   if (!SIM) {
     renderQA([]);
@@ -2303,22 +2604,25 @@
     } catch (e) { /* malformed referrer */ }
     return ctx;
   }
+  var presencePending=null;
   function beat() {
-    if (SIM || document.hidden) return;
-    api('/sml-lw/v1/presence', { method: 'POST', body: JSON.stringify({ handle: HANDLE, stream: STREAM_ID, ctx: watchCtx() }) }).then(function (res) {
-      if (res.ok && res.j && typeof res.j.count === 'number' && res.j.count > 0) el('#slw-viewers').textContent = res.j.count.toLocaleString();
-    }).catch(function () {});
-  }
-  function pollPresence() {
-    if (SIM || document.hidden) return;
-    api('/sml-lw/v1/presence?handle=' + HANDLE + (STREAM_ID ? '&stream=' + encodeURIComponent(STREAM_ID) : '')).then(function (res) {
-      if (res.ok && res.j && typeof res.j.count === 'number' && res.j.count > 0) el('#slw-viewers').textContent = res.j.count.toLocaleString();
-    }).catch(function () {});
+    if(SIM || document.hidden || navigator.onLine===false || Date.now()<liveReadBlockedUntil)return;
+    if(presencePending)return presencePending;
+    function show(res){
+      var n=res.ok && res.j && res.j.count;
+      if(!Number.isInteger(n)||n<0)return false;
+      el('#slw-viewers').textContent=n.toLocaleString();return true;
+    }
+    presencePending=api('/sml-lw/v1/presence',{method:'POST',body:JSON.stringify({handle:HANDLE,stream:STREAM_ID,ctx:watchCtx()})}).then(function(res){
+      if(show(res)||!res.ok||document.hidden)return;
+      return api('/sml-lw/v1/presence?handle='+HANDLE+(STREAM_ID?'&stream='+encodeURIComponent(STREAM_ID):'')).then(show);
+    }).catch(function(){}).finally(function(){presencePending=null;});
+    return presencePending;
   }
   if (!SIM) {
     beat();
-    setInterval(beat, 20000);
-    setInterval(pollPresence, 20000);
+    setInterval(beat,20000);
+    window.addEventListener('pageshow',function(event){if(event.persisted)beat();});
     /* closing the page counts the viewer out at once (keepalive lets the request finish while the page unloads) */
     window.addEventListener('pagehide', function () {
       try {
@@ -2339,8 +2643,8 @@
   }
   function vForm(bodyObj, path) {
     var body = Object.keys(bodyObj).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(bodyObj[k]); }).join('&');
-    return fetch('/wp-json' + path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-WP-Nonce': NONCE }, body: body })
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }, function () { return { ok: r.ok, status: r.status, j: null }; }); });
+    return timedFetch('/wp-json' + path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-WP-Nonce': NONCE }, body: body },20000)
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }, function () { return { ok: false, status: r.status, j: null }; }); });
   }
   function renderSpeakReal() {
     var e2 = VC.elig;
@@ -2369,14 +2673,22 @@
     if (t) el('#slw-vreq').textContent = 'Request to speak · ' + t.loop_bucks.toLocaleString() + ' LB';
     /* stage */
     var idle = el('#slw-vidle'), qv = el('#slw-vqueue');
-    if (e2.banned) { idle.style.display = ''; qv.classList.remove('show'); vErr('You are blocked from the voice line' + (e2.ban_reason ? ': ' + e2.ban_reason : '.')); return; }
+    if (e2.banned) { stopMic();idle.style.display = ''; qv.classList.remove('show'); vErr('You are blocked from the voice line' + (e2.ban_reason ? ': ' + e2.ban_reason : '.')); return; }
     if (e2.queue_position > 0) {
       idle.style.display = 'none';
       qv.classList.add('show');
       el('#slw-qpos').textContent = '#' + e2.queue_position;
       var tt = (e2.tiers || []).filter(function (x) { return x.slug === VC.tierSlug; })[0];
       el('#slw-qtier').textContent = (tt ? tt.label : 'Voice') + ' pass' + (tt ? ' · ' + tt.seconds + 's' : '');
-      startMic();
+      var key=String(e2.queue_id || VC.queueId || '');
+      if(VC.micKey!==key){stopMic();VC.micKey=key;}
+      var toggle=el('#slw-mic-toggle');
+      if(!toggle){
+        toggle=document.createElement('button');toggle.id='slw-mic-toggle';toggle.type='button';
+        toggle.className='slw-gcta';qv.appendChild(toggle);
+        toggle.onclick=function(){if(VC.micPending||VC.micStream)stopMic();else startMic();};
+      }
+      micLabel();
     } else {
       idle.style.display = '';
       qv.classList.remove('show');
@@ -2384,8 +2696,10 @@
     }
   }
   function loadElig() {
-    if (SIM || document.hidden) return;
-    api('/sml-voice/v1/eligibility?room_id=' + CHAT_ROOM).then(function (res) {
+    if(SIM || document.hidden)return;
+    var seq=loadElig.seq=(loadElig.seq||0)+1;
+    return api('/sml-voice/v1/eligibility?room_id='+CHAT_ROOM).then(function(res){
+      if(seq!==loadElig.seq || !res.ok)return;
       if (res.j && typeof res.j.logged_in !== 'undefined') { VC.elig = res.j; renderSpeakReal(); }
     }).catch(function () {});
   }
@@ -2404,7 +2718,7 @@
     var tok = (VC.elig.tokens || []).filter(function (x) { return (x.tier || x.slug) === VC.tierSlug && !x.used; })[0];
     var reqWith = function (token) {
       vForm({ room_id: CHAT_ROOM, token: token || '', pass: token || '' }, '/sml-voice/v1/request').then(function (res) {
-        if (res.ok) { VC.queueId = (res.j && res.j.queue_id) || VC.queueId; finish(); }
+        if(res.ok && res.j && res.j.queue_id){VC.queueId=res.j.queue_id;finish();}
         else finish((res.j && res.j.message) || 'The request did not go through.');
       }).catch(function () { finish('The request did not go through — check your connection.'); });
     };
@@ -2414,21 +2728,37 @@
       var j = res.j || {};
       var token = j.token || j.pass || (j.pass_id != null ? j.pass_id : '') || (j.id != null ? j.id : '');
       loadWallet();
+      if(!token){finish('Pass unconfirmed. Check your passes and balance before trying again.');return;}
       reqWith(token);
-    }).catch(function () { finish('Could not buy the pass — check your connection.'); });
+    }).catch(function () { finish('Pass unconfirmed. Check your passes and balance before trying again.'); });
   }
   function cancelVoice() {
-    vForm({ room_id: CHAT_ROOM, queue_id: (VC.elig && VC.elig.queue_id) || '' }, '/sml-voice/v1/cancel').then(function () { stopMic(); loadElig(); loadWallet(); });
+    stopMic();
+    vForm({ room_id: CHAT_ROOM, queue_id: (VC.elig && VC.elig.queue_id) || '' }, '/sml-voice/v1/cancel').then(function (res) { if(!res.ok)vErr('Check queue status. Cancellation unconfirmed.'); loadElig(); loadWallet(); }).catch(function(){vErr('Cancellation unconfirmed. Microphone off.');});
   }
   /* real mic meter + readiness */
+  var micEpoch=0;
+  function micLabel(){
+    var btn=el('#slw-mic-toggle');
+    if(btn)btn.textContent=VC.micPending?'Cancel microphone':VC.micStream?'Turn mic off':'Enable microphone';
+  }
+  window.addEventListener('pagehide',stopMic);
+  document.addEventListener('visibilitychange',function(){if(document.hidden)stopMic();});
   function startMic() {
-    if (VC.micStream || !navigator.mediaDevices) return;
+    if (VC.micPending || VC.micStream || document.hidden)return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)return vErr('Microphone unavailable.');
+    var epoch=++micEpoch;
+    VC.micPending=true;micLabel();
     navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (stream) {
-      VC.micStream = stream;
+      if(epoch!==micEpoch){stream.getTracks().forEach(function(track){track.stop();});return;}
+      VC.micPending=false;VC.micStream=stream;micLabel();
+      stream.getTracks().forEach(function(track){track.onended=function(){if(epoch===micEpoch)stopMic();};});
       /* the server keys mic-ready by queue row; without queue_id the host never saw "mic ready" (fixed 2026-09-15) */
-      var qid = VC.queueId || (VC.elig && VC.elig.queue_id) || 0;
-      if (qid) vForm({ room_id: CHAT_ROOM, queue_id: qid, ready: 1 }, '/sml-voice/v1/mic-ready');
+      var qid = (VC.elig && VC.elig.queue_id) || VC.queueId || 0;
+      VC.micQid=qid;
+      if (qid) vForm({ room_id: CHAT_ROOM, queue_id: qid, ready: 1 }, '/sml-voice/v1/mic-ready').then(function(res){if(!res.ok)throw Error();}).catch(function(){if(epoch===micEpoch){stopMic();vErr('Could not confirm mic readiness. Try again.');}});
       var ctx = new (window.AudioContext || window.webkitAudioContext)();
+      VC.micCtx=ctx;
       var src = ctx.createMediaStreamSource(stream);
       var an = ctx.createAnalyser();
       an.fftSize = 64;
@@ -2446,34 +2776,45 @@
       };
       tick2();
     }).catch(function () {
+      if(epoch!==micEpoch)return;stopMic();
       vErr('Your mic is blocked. Allow the microphone in your browser, then request again.');
     });
   }
   function stopMic() {
+    micEpoch++;VC.micPending=false;
+    var lastId=VC.micQid;VC.micQid=0;
+    if(VC.micCtx){VC.micCtx.close().catch(function(){});VC.micCtx=null;}
+    setTimeout(micLabel,0);
     if (VC.micRaf) cancelAnimationFrame(VC.micRaf);
     VC.micRaf = 0;
     if (VC.micStream) { VC.micStream.getTracks().forEach(function (t) { t.stop(); }); VC.micStream = null; }
+    if(lastId)vForm({room_id:CHAT_ROOM,queue_id:lastId,ready:0},'/sml-voice/v1/mic-ready').catch(function(){});
   }
   /* "now playing" strip — every viewer sees whose Voice Super Chat is on the stream, the amount and its level
      (owner design 2026-09-15: the Loop Bucks sent show on screen for the entire stream) */
   function pollVoiceQueue() {
-    if (SIM || document.hidden) return;
-    api('/sml-voice/v1/now-playing?room_id=' + CHAT_ROOM).then(function (res) {
-      var p = res.j && res.j.playing;
+    if(SIM || document.hidden || pollVoiceQueue.pending)return;
+    pollVoiceQueue.pending=true;
+    var nativeRoom=document.getElementById('sml-lw-native-voice');
+    var voiceRoom=(nativeRoom && nativeRoom.getAttribute('data-room'))||CHAT_ROOM;
+    return api('/sml-voice/v1/now-playing?room_id=' + encodeURIComponent(voiceRoom)).then(function (res) {
+      if(!res.ok || !res.j)return;
+      var p=res.j.playing;
+      clearTimeout(pollVoiceQueue.fast);
       var w = el('#slw-wait'); if (!w) return;
-      if (p && p.until && p.until * 1000 > Date.now() - 2000) {
+      if (p && p.until && p.until * 1000 > Date.now()) {
         var who = String(p.who || p.name || 'a viewer');
         var lv = p.level || {};
         w.querySelector('.tx').innerHTML = '<b>🔊 VOICE SUPER CHAT</b> · <b>' + esc(who) + '</b> · ' + Number(p.loop_bucks || 0).toLocaleString() + ' LB' + (lv.label ? ' · <span style="font-weight:800">' + esc(String(lv.label).toUpperCase()) + '</span>' : '') + (p.message ? ' — “' + esc(p.message) + '”' : '');
         w.querySelector('.av').textContent = who.replace(/^@/, '').slice(0, 2).toUpperCase();
         if (lv.color) { w.style.borderColor = lv.color; w.style.boxShadow = '0 0 0 1px ' + lv.color + ' inset, 0 10px 30px -10px ' + lv.color; w.querySelector('.av').style.background = lv.color; }
         w.classList.add('show');
-        if (!pollVoiceQueue.fast) { pollVoiceQueue.fast = setInterval(function () { var stillOn = p.until * 1000 > Date.now(); if (!stillOn) { clearInterval(pollVoiceQueue.fast); pollVoiceQueue.fast = null; w.classList.remove('show'); } }, 1000); }
+        pollVoiceQueue.fast=setTimeout(function(){w.classList.remove('show');},Math.max(0,p.until*1000-Date.now()));
       } else {
         w.classList.remove('show');
         w.style.borderColor = ''; w.style.boxShadow = ''; w.querySelector('.av').style.background = '';
       }
-    }).catch(function () {});
+    }).catch(function () {}).finally(function(){pollVoiceQueue.pending=false;});
   }
   if (!SIM && !NATIVE_VOICE) {
     el('#slw-vreq').onclick = buyAndRequest;
@@ -2514,7 +2855,7 @@
       '<div class="slw-gopen"><div class="hd"><b>OPEN TABLES</b><span style="font:500 9px/1 \'IBM Plex Mono\',monospace;color:#5d7085">' + (j.tables || []).length + ' open</span></div>' +
       ((j.tables || []).filter(function (t) { return t.status === 'waiting'; }).map(function (t) {
         var gl = GLYPHS[t.game] || ['▦', '#8fa3b5'];
-        var host = (t.players || []).map(function (p) { return p && (p.handle || p.name); }).filter(Boolean)[0] || 'open seat';
+        var host = Object.values(t.players || {}).map(function (p) { return p && (p.handle || p.name); }).filter(Boolean)[0] || 'open seat';
         return '<div class="slw-gtable"><div class="l"><span class="bg" style="color:' + gl[1] + ';background:' + (GACC[gl[1]] || '#0b1119') + '">' + gl[0] + '</span><div class="bd"><span class="nm">' + esc(t.label || t.game) + ' · ' + (t.players || []).length + '/' + (t.seatCount || 2) + ' seats</span><span class="hs">@' + esc(String(host).replace(/^@/, '')) + '</span></div></div><button class="slw-gjoin" data-join="' + t.id + '">Join</button></div>';
       }).join('') || '<div class="slw-chat-empty" style="display:block">No open tables — start one and the room sees it.</div>') + '</div>';
     Array.prototype.forEach.call(el('#slw-glob').querySelectorAll('.slw-gcta'), function (b) {
@@ -2554,39 +2895,73 @@
   function joinTable(id) {
     vFormG('/sml-games/v1/tables/' + id + '/join', {}).then(function (res) {
       if (!res.ok) { gErr((res.j && res.j.message) || 'Could not join that table.'); return; }
-      adoptTable((res.j && (res.j.table || res.j)) || { id: id });
-    });
+      var joined=res.j && (res.j.table || res.j);
+      if(!joined || String(joined.id)!==String(id))return gErr('Join unconfirmed. Check the table.');
+      adoptTable(joined);
+    }).catch(function(){gErr('Join unconfirmed. Check the table.');});
   }
+  var gameWrites=new Set();
   function vFormG(path, bodyObj) {
+    var key=/\/(matchmake|join)$/.test(path)?'seat':path;
+    if(gameWrites.has(key))return Promise.resolve({ok:false,status:409,j:{message:'Action in progress.'}});
+    gameWrites.add(key);
     var body = Object.keys(bodyObj).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(bodyObj[k]); }).join('&');
-    return fetch('/wp-json' + path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-WP-Nonce': NONCE }, body: body })
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }, function () { return { ok: r.ok, status: r.status, j: null }; }); });
+    return timedFetch('/wp-json' + path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-WP-Nonce': NONCE }, body: body },20000)
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }, function () { return { ok: false, status: r.status, j: null }; }); }).finally(function(){gameWrites.delete(key);});
   }
   function gErr(msg) { el('#slw-glive').textContent = msg; flashGate(msg); }
+  var tableEpoch=0,tablePending=null,tableNext=0,tableMisses=0;
+  function resetTableRead(){if(GP)GP.moveBusy=false;tableEpoch++;tablePending=null;tableNext=0;tableMisses=0;}
   function adoptTable(t) {
+    resetTableRead();
     chessSel = -1;
     G.tableId = t.id; G.game = t.game || G.game; G.version = -1; G.practice = false;
     clearInterval(G.pollT);
     G.pollT = setInterval(pollTable, 1500);
     paintTable(t);
+    if(t.version!=null)G.version=t.version;
     pollTable();
   }
+  var leaving=false;
   function leaveTable() {
-    clearInterval(G.pollT);
-    if (G.tableId && !G.practice) vFormG('/sml-games/v1/tables/' + G.tableId + '/leave', {});
-    G.tableId = 0; G.practice = false;
-    gShow('lobby');
-    loadLobby();
+    if(leaving)return;
+    var id=G.tableId,epoch=tableEpoch,t=GP.lastT;
+    if(id && !G.practice && t && t.status==='playing' && t.yourSeat && !window.confirm('Leaving now forfeits this game. Leave the table?'))return;
+    function close(){
+      gpStopWait();GP.lastT=null;
+      resetTableRead();clearInterval(G.pollT);
+      G.tableId=0;G.practice=false;gShow('lobby');loadLobby();
+    }
+    if(!id||G.practice||t && t.status==='finished'){close();return;}
+    leaving=true;
+    return vFormG('/sml-games/v1/tables/'+id+'/leave',{}).then(function(r){
+      if(epoch!==tableEpoch)return;
+      if(!r.ok || !r.j || r.j.ok!==true)throw Error();
+      close();
+    }).catch(function(){if(epoch===tableEpoch)gErr('Leave unconfirmed. Checking the table.');})
+      .finally(function(){leaving=false;});
   }
   function pollTable() {
-    if (!G.tableId || document.hidden) return;
-    api('/sml-games/v1/tables/' + G.tableId).then(function (res) {
-      var t = res.j && (res.j.table || res.j);
-      if (!t || !t.id) { leaveTable(); return; }
-      if (t.version === G.version) return;
-      G.version = t.version;
-      paintTable(t);
-    }).catch(function () {});
+    if(!G.tableId || G.practice || document.hidden || tablePending || Date.now()<tableNext)return;
+    var id=G.tableId,epoch=tableEpoch;
+    tablePending=api('/sml-games/v1/tables/'+id+'?since='+G.version).then(function(res){
+      if(epoch!==tableEpoch || G.tableId!==id)return;
+      if(res.ok && res.j && res.j.unchanged && Number(res.j.version)===Number(G.version)){
+        if(tableMisses)el('#slw-glive').textContent='Table connected';
+        tableMisses=0;tableNext=0;return;
+      }
+      var t=res.j && (res.j.table||res.j);
+      if(!res.ok || !t || String(t.id)!==String(id) || t.version==null || !Number.isInteger(Number(t.version)))throw Error('Table delayed');
+      if(tableMisses)el('#slw-glive').textContent='Table connected';
+      tableMisses=0;tableNext=0;
+      if(Number(t.version)<=Number(G.version))return;
+      paintTable(t); G.version=t.version;
+    }).catch(function(){
+      if(epoch!==tableEpoch)return;
+      tableNext=Date.now()+Math.min(30000,1500*Math.pow(2,++tableMisses));
+      el('#slw-glive').textContent='Table update delayed. Retrying without leaving.';
+    }).finally(function(){if(epoch===tableEpoch)tablePending=null;});
+    return tablePending;
   }
   function paintTable(t) {
     var st = t.status || 'waiting';
@@ -2625,7 +3000,7 @@
   function resetMatchChrome() {
     var ttt = el('#slw-ttt'); if (ttt) ttt.style.display = '';
     var ch = el('#slw-chess'); if (ch) ch.style.display = 'none';
-    ['#slw-c4', '#slw-ck', '#slw-sp'].forEach(function (id) { var b = el(id); if (b) b.style.display = 'none'; });
+    ['#slw-c4', '#slw-ck', '#slw-sp', '#slw-bj'].forEach(function (id) { var b = el(id); if (b) b.style.display = 'none'; });
     var gm = el('#slw-gmatch');
     var title = gm && gm.querySelector('.slw-gmatch-h .l b'); if (title) title.textContent = 'Tic-Tac-Toe';
     var ym = el('#slw-chipyou') && el('#slw-chipyou').querySelector('.m'); if (ym) ym.textContent = '✕';
@@ -2644,6 +3019,7 @@
   function chessMyColor(t) { return (t.yourSeat === 2 || t.yourSeat === '2') ? 'b' : 'w'; } // seat 1 = white
   function chessPlaying(t) { return (t.yourSeat === 1 || t.yourSeat === 2 || t.yourSeat === '1' || t.yourSeat === '2') && !t.spectating; }
   function chessDone(t) {
+    if(gpDone(t))return true;
     var r = t.state && t.state.result;
     if (r != null && r !== '') return true;
     return t.winner != null && t.winner !== 0 && t.winner !== '' && t.winner !== '0';
@@ -2715,10 +3091,7 @@
   function submitChessMove(t, from, to, promote) {
     var body = { 'move[from]': from, 'move[to]': to };
     if (promote) body['move[promo]'] = promote;
-    vFormG('/sml-games/v1/tables/' + G.tableId + '/move', body).then(function (res) {
-      if (res.ok) { pollTable(); return; }
-      gErr((res.j && (res.j.message || res.j.code)) || 'Move refused.');
-    });
+    if(GP.lastT===t && t.yourTurn && !chessDone(t))gpMove(body);
   }
   function paintServerChess(t) {
     gShow('match');
@@ -2767,58 +3140,6 @@
       else { stat.textContent = chk ? 'Check delivered — waiting on the other seat…' : 'Waiting on the other seat…'; stat.className = 'slw-ttt-status'; }
     }
   }
-  function paintServerTTT(t) {
-    var cells = [];
-    var raw = t.state;
-    if (raw && raw.board) raw = raw.board;
-    if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
-    for (var i = 0; i < 9; i++) {
-      var v = raw && raw[i] != null ? raw[i] : '';
-      if (v === 0 || v === '0') v = t.yourSeat === 0 ? 'X' : 'O';
-      else if (v === 1 || v === '1') v = t.yourSeat === 1 ? 'X' : 'O';
-      cells.push(v === 'X' || v === 'x' ? 'X' : (v === 'O' || v === 'o' ? 'O' : ''));
-    }
-    var b = el('#slw-ttt');
-    b.innerHTML = cells.map(function (m, i) {
-      return '<button class="slw-cell' + (m === 'X' ? ' x' : m === 'O' ? ' o' : '') + '" data-scell="' + i + '">' + (m === 'X' ? '✕' : m === 'O' ? '◯' : '') + '</button>';
-    }).join('');
-    Array.prototype.forEach.call(b.children, function (c) {
-      c.onclick = function () {
-        if (!t.yourTurn || t.winner != null && t.winner !== '') return;
-        var i = +c.getAttribute('data-scell');
-        if (cells[i]) return;
-        var attempt = function (names, k) {
-          if (k >= names.length) return;
-          var body = {}; body[names[k]] = i;
-          vFormG('/sml-games/v1/tables/' + G.tableId + '/move', body).then(function (res) {
-            if (res.ok) { pollTable(); }
-            else if (res.status === 400) attempt(names, k + 1);
-            else gErr((res.j && res.j.message) || 'Move refused.');
-          });
-        };
-        attempt(['move[cell]'], 0);
-      };
-    });
-    el('#slw-tclk').style.display = 'none'; /* server owns timing */
-    var opp = (t.players || []).filter(function (p) { return p && p.handle && p.handle !== ((VC.elig && VC.elig.handle) || ''); }).map(function (p) { return p.handle; });
-    el('#slw-chipopp').querySelector('.n').textContent = '@' + String(opp[opp.length - 1] || 'opponent').replace(/^@/, '');
-    var stat = el('#slw-tstat');
-    var done = t.winner != null && t.winner !== '';
-    el('#slw-tbtns').classList.toggle('show', done);
-    el('#slw-chipyou').classList.toggle('on', !!t.yourTurn && !done);
-    el('#slw-chipopp').classList.toggle('on', !t.yourTurn && !done);
-    if (done) {
-      var meWon = t.winner === 'you' || t.winner === t.yourSeat || (t.winner && t.winner.id && VC.elig && t.winner.id === VC.elig.user_id);
-      stat.textContent = t.winner === 'draw' ? 'Draw — nobody blinked.' : (meWon ? 'You win the match! 🏁' : 'They take it.');
-      stat.className = 'slw-ttt-status' + (meWon ? ' win' : t.winner === 'draw' ? '' : ' lose');
-      if (meWon) sendArena('🏁', 'won a Tic-Tac-Toe match in the arena', 'm' + G.tableId + '-end');
-      clearInterval(G.pollT);
-      api('/sml-games/v1/scores').then(function () {});
-    } else {
-      stat.textContent = t.yourTurn ? 'Your move — place an ✕' : 'Waiting on the other seat…';
-      stat.className = 'slw-ttt-status';
-    }
-  }
   if (!SIM) {
     /* rebind lobby/match chrome; practice bot stays available through the sim engine */
     el('#slw-gwback').onclick = leaveTable;
@@ -2829,15 +3150,16 @@
     Array.prototype.forEach.call(root.querySelectorAll('.slw-tab'), function (b) {
       b.addEventListener('click', function () { if (+b.getAttribute('data-tab') === 4) loadLobby(); });
     });
-    setInterval(loadLobby, 10000);
+    // Only the room-scoped lobby refresh runs below.
   }
 
   /* ---------- Phase 7: public hardening — no sample content in real mode ---------- */
   var QUOTES_URL = 'https://stockmarketloop-loop-kick.onrender.com/api/quotes';
   function pollTape() {
-    if (SIM || document.hidden) return;
+    if (SIM || document.hidden || pollTape.pending) return;
+    pollTape.pending=true;
     var syms = TAPE.map(function (q) { return q[0]; });
-    fetch(QUOTES_URL + '?symbols=' + encodeURIComponent(syms.join(',')), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+    return timedFetch(QUOTES_URL + '?symbols=' + encodeURIComponent(syms.join(',')), { cache: 'no-store' },10000).then(function (r) { return r.ok?r.json():null; }).then(function (d) {
       if (!d || !d.quotes) return;
       Array.prototype.forEach.call(root.querySelectorAll('.slw-tq[data-sym]'), function (cell) {
         var q = d.quotes[cell.getAttribute('data-sym')];
@@ -2845,14 +3167,14 @@
         /* the Render service serves a flat {last,pct}; raw polygon nests lastTrade.p */
         var last = q.last != null ? q.last : (q.lastTrade && q.lastTrade.p);
         var pct = q.pct != null ? q.pct : q.todaysChangePerc;
-        if (last != null) cell.querySelector('.p').textContent = Number(last).toFixed(2);
-        if (pct != null) {
+        if (last != null && Number.isFinite(Number(last))) cell.querySelector('.p').textContent = Number(last).toFixed(2);
+        if (pct != null && Number.isFinite(Number(pct))) {
           var c = cell.querySelector('.c');
           c.textContent = (pct >= 0 ? '+' : '') + Number(pct).toFixed(2) + '%';
           c.className = 'c' + (pct < 0 ? ' dn' : '');
         }
       });
-    }).catch(function () {});
+    }).catch(function () {}).finally(function(){pollTape.pending=false;});
   }
   function hardenPublic() {
     if (SIM) return;
@@ -2867,7 +3189,7 @@
     el('#slw-qheard').textContent = '🎙 Tap a dot to switch the desk ticker';
     /* title block: real identity, no sample episode */
     root.querySelector('.slw-titleblk .ep span').textContent = 'LIVE FROM THE DESK';
-    root.querySelector('.slw-titleblk h1').textContent = 'Live on Stock Market Loop';
+    fitBroadcastTitle('Live on Stock Market Loop');
     root.querySelector('.slw-titleblk .who .nm').textContent = '';
     /* about card: real creator fills in; sample bio/followers/affiliates hidden */
     root.querySelector('.slw-about-desc').style.display = 'none';
@@ -2893,11 +3215,7 @@
     setInterval(pollTape, 15000);
     setInterval(pollQuote, 15000);
     setInterval(pollHistory, 60000);
-    /* desk carousel: the creator's chosen ticker(s) from the live feed — never a generic list */
-    api('/sml-live/v1/feeds/' + HANDLE).then(function (res) {
-      var j = res.j || {};
-      setDeskTickers((j.tickers && j.tickers.length) ? j.tickers : (j.ticker ? [j.ticker] : []));
-    }).catch(function () {});
+    // Desk symbols arrive with the playback poll.
   }
   function loadRec() {
     var mount = el('#slw-rec-rows');
@@ -3056,9 +3374,12 @@
     null  /* Instagram — copy */
   ];
   function loadBoost() {
-    if (SIM || document.hidden) return;
-    api('/sml-lw/v1/boost?handle=' + HANDLE).then(function (res) {
-      if (res.j) { BOOST.d = res.j; renderBoostReal(); }
+    if(SIM || document.hidden)return;
+    loadBoost.last=Date.now();
+    var request=loadBoost.seq=(loadBoost.seq||0)+1;
+    return api('/sml-lw/v1/boost?handle='+HANDLE).then(function(res){
+      if(request!==loadBoost.seq)return;
+      if (res.ok && res.j && typeof res.j.open!=='undefined') { BOOST.d = res.j; renderBoostReal(); }
     }).catch(function () {});
   }
   function boostClock() {
@@ -3139,8 +3460,10 @@
     /* the 10s poll repaints the pane; carry the host's typed round settings (and focus) across the repaint
        instead of resetting them to the defaults mid-typing (found on the phone 2026-09-13) */
     var keep = {}, focusId = document.activeElement && /^slw-b(min|per|win|pool)$/.test(document.activeElement.id) ? document.activeElement.id : '';
-    ['slw-bmin', 'slw-bper', 'slw-bwin', 'slw-bpool'].forEach(function (id) { var f = el('#' + id); if (f && f.value !== '') keep[id] = f.value; });
-    pane.innerHTML = head + over + body + adminCtl;
+    ['slw-bmin', 'slw-bper', 'slw-bwin', 'slw-bpool'].forEach(function (id) { var f = el('#' + id); if (f) keep[id] = f.value; });
+    var next=head+over+body+adminCtl;
+    if(pane._boost===next && !pane.querySelector('button:disabled'))return;
+    pane._boost=next;pane.innerHTML=next;
     Object.keys(keep).forEach(function (id) { var f = el('#' + id); if (f) f.value = keep[id]; });
     if (focusId && el('#' + focusId)) { try { el('#' + focusId).focus(); } catch (e) {} }
     Array.prototype.forEach.call(pane.querySelectorAll('[data-bplat]'), function (b) {
@@ -3260,7 +3583,7 @@
   function initBoostReal() {
     loadBoost();
     loadHotSyms();
-    setInterval(loadBoost, 10000);
+    setInterval(function(){if(S.tab===3 || BOOST.d && BOOST.d.open || Date.now()-(loadBoost.last||0)>=60000)loadBoost();},10000);
     Array.prototype.forEach.call(root.querySelectorAll('.slw-tab'), function (b) {
       b.addEventListener('click', function () { if (+b.getAttribute('data-tab') === 3) loadBoost(); });
     });
@@ -3277,13 +3600,13 @@
      CPU players for every 2-player game (+ CPU partners in Spades), a visual lobby with seats, chat alerts
      when a table in THIS stream needs players, 20 s stream-first → site-wide matchmaking, and the Connect Four,
      Checkers and Spades boards (the server owns legality; these paint state and name moves). */
-  var GP = { waitStart: 0, waitTick: 0, lastWide: 0, wideBusy: false, alerted: {}, ckSel: -1, lastT: null };
+  var GP = { waitStart: 0, waitTick: 0, lastWide: 0, wideBusy: false, moveBusy: false, alerted: {}, ckSel: -1, spSel: '', lastT: null };
   function gpCtx() { return CHAT_ROOM; }
   function gpPlayers(t) { var p = t.players || {}; var out = []; var n = Math.max(2, t.seatCount || 2); for (var i = 1; i <= n; i++) out.push({ seat: i, p: p[i] || p[String(i)] || null }); return out; }
   function gpIsCpu(p) { return !!(p && (p.cpu || (Number(p.id) > 999999900 && Number(p.id) <= 999999908))); }
   function gpOpen(t) { return gpPlayers(t).filter(function (s2) { return !s2.p; }).length; }
   function gpDone(t) { return (t.status || '') === 'finished'; }
-  function gpMeWon(t) { return gpDone(t) && String(t.winner) === String(t.yourSeat); }
+  function gpMeWon(t) { return gpDone(t) && Number(t.yourSeat)>0 && String(t.winner) === String(t.yourSeat); }
   function gpAlert(t, kind) {
     var open = gpOpen(t); if (!open || !t.id) return;
     var key = 'g' + t.id + '-' + kind; if (GP.alerted[key]) return; GP.alerted[key] = 1;
@@ -3298,10 +3621,12 @@
     return 'Searching all live streams for players… you can also play vs CPU now';
   }
   function gpWide() {
-    if (GP.wideBusy || !G.tableId || !G.game) return;
+    if (leaving || document.hidden || GP.wideBusy || !G.tableId || !G.game) return;
+    var epoch=tableEpoch;
     GP.wideBusy = true; GP.lastWide = Date.now();
     vFormG('/sml-games-plus/v1/matchmake-wide', { game: G.game, table_id: G.tableId }).then(function (res) {
       GP.wideBusy = false;
+      if(leaving || epoch!==tableEpoch || G.mode!=='wait')return;
       if (res.ok && res.j && res.j.found && res.j.table) { gErr('Matched with a player from another live stream!'); adoptTable(res.j.table); }
     }).catch(function () { GP.wideBusy = false; });
   }
@@ -3316,9 +3641,11 @@
   }
   function gpCpu(mode) {
     if (!G.tableId) return;
+    var epoch=tableEpoch;
     vFormG('/sml-games-plus/v1/tables/' + G.tableId + '/cpu', { mode: mode }).then(function (res) {
+      if(epoch!==tableEpoch)return;
       if (!res.ok) { gErr((res.j && res.j.message) || 'Could not add a CPU player.'); return; }
-      adoptTable((res.j && res.j.table) || { id: G.tableId });
+      if(res.j && res.j.table)adoptTable(res.j.table);else pollTable();
     }).catch(function () { gErr('Could not reach the games desk.'); });
   }
   function gpSeatChip(s2, t) {
@@ -3364,14 +3691,28 @@
     if (done) { var won = gpMeWon(t), draw = Number(t.winner) === 0; stat.textContent = draw ? 'Draw — honours even.' : (won ? 'You win the match! 🏁' : (t.spectating ? 'Match over.' : 'They take it.')); stat.className = 'slw-ttt-status' + (won ? ' win' : draw ? '' : ' lose'); if (won) sendArena('🏁', 'won a ' + (t.label || t.game) + ' match in the arena', 'm' + G.tableId + '-end'); }
     else { stat.textContent = t.spectating ? 'Spectating — ' + (t.label || t.game) : (t.yourTurn ? yourMoveText : waitText); stat.className = 'slw-ttt-status'; }
   }
-  function gpMove(body) { vFormG('/sml-games/v1/tables/' + G.tableId + '/move', body).then(function (res) { if (res.ok) pollTable(); else gErr((res.j && res.j.message) || 'Move refused.'); }); }
+  function gpMove(body) {
+    if (!G.tableId || GP.moveBusy) return Promise.resolve(false);
+    var moveEpoch=tableEpoch;
+    GP.moveBusy = true;
+    body = body || {};
+    if (body.version == null && G.version >= 0) body.version = G.version;
+    return vFormG('/sml-games/v1/tables/' + G.tableId + '/move', body).then(function (res) {
+      if(moveEpoch!==tableEpoch)return false;
+      if (res.ok) { GP.spSel = ''; pollTable(); return true; }
+      gErr((res.j && res.j.message) || 'Move refused.');
+      if (res.status === 409) pollTable();
+      return false;
+    }).catch(function () { if(moveEpoch!==tableEpoch)return false;gErr('Could not send that move. Check the table and try again.'); return false; })
+      .then(function (ok) { if(moveEpoch===tableEpoch)GP.moveBusy = false; return ok; });
+  }
   /* Tic-Tac-Toe repainted: seat 1 = ✕, seat 2 = ◯; board 0 = empty; finished = status */
-  paintServerTTT = function (t) {
+  function paintServerTTT(t) {
     gpChrome(t, 'Tic-Tac-Toe', t.yourSeat === 2 ? '◯' : '✕', t.yourSeat === 2 ? '✕' : '◯');
     var ttt = el('#slw-ttt'); ttt.style.display = '';
     var raw = (t.state && t.state.board) || []; var done = gpDone(t);
     ttt.innerHTML = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(function (i) { var v = Number(raw[i] || 0); return '<button class="slw-cell' + (v === 1 ? ' x' : v === 2 ? ' o' : '') + '" data-scell="' + i + '">' + (v === 1 ? '✕' : v === 2 ? '◯' : '') + '</button>'; }).join('');
-    Array.prototype.forEach.call(ttt.children, function (c) { c.onclick = function () { if (!t.yourTurn || done) return; var i = +c.getAttribute('data-scell'); if (Number(raw[i] || 0)) return; gpMove({ 'move[cell]': i }); }; });
+    Array.prototype.forEach.call(ttt.children, function (c) { c.onclick = function () { if (GP.lastT!==t || !t.yourTurn || done) return; var i = +c.getAttribute('data-scell'); if (Number(raw[i] || 0)) return; gpMove({ 'move[cell]': i }); }; });
     gpStatus(t, 'Your move — place ' + (t.yourSeat === 2 ? 'a ◯' : 'an ✕'), 'Waiting on the other seat…');
   };
   function paintServerC4(t) {
@@ -3398,6 +3739,11 @@
   }
   var SUIT = { S: ['♠', '#e6edf3'], H: ['♥', '#ff5b6e'], D: ['♦', '#ff8f45'], C: ['♣', '#8fd0ff'] };
   function gpCard(c, extra) { var r = c.slice(0, -1), su = c.slice(-1); var sy = SUIT[su] || ['?', '#fff']; return '<span class="slw-card' + (extra || '') + '" data-card="' + esc(c) + '" style="color:' + sy[1] + '"><b>' + (r === 'T' ? '10' : esc(r)) + '</b><i>' + sy[0] + '</i></span>'; }
+  function gpSpHandCard(c, legal, selected, enabled) {
+    var r = c.slice(0, -1), su = c.slice(-1), sy = SUIT[su] || ['?', '#fff'];
+    var cls = 'slw-card' + (legal ? ' ok' : (enabled ? ' dim' : '')) + (selected ? ' selected' : '');
+    return '<button type="button" class="' + cls + '" data-sp-card="' + esc(c) + '" aria-label="' + esc((r === 'T' ? '10' : r) + ' of ' + ({S:'spades',H:'hearts',D:'diamonds',C:'clubs'}[su] || 'unknown')) + '" aria-pressed="' + (selected ? 'true' : 'false') + '"' + (legal ? '' : ' disabled') + ' style="color:' + sy[1] + '"><b>' + (r === 'T' ? '10' : esc(r)) + '</b><i>' + sy[0] + '</i></button>';
+  }
   function gpSpLegal(st, hand) {
     var lead = st.leadSuit || ''; if (lead) { var f = hand.filter(function (c) { return c.slice(-1) === lead; }); return f.length ? f : hand; }
     if (!st.broken) { var ns = hand.filter(function (c) { return c.slice(-1) !== 'S'; }); return ns.length ? ns : hand; }
@@ -3411,17 +3757,99 @@
     var bids = st.bids || {}, won = st.won || {}, counts = st.counts || {}, trick = st.trick || {};
     var seatBox = function (n, pos) { return '<div class="slw-spseat ' + pos + (Number(t.turn) === n && !done ? ' turn' : '') + '"><b>' + esc(seatName(n)) + '</b><small>' + (n % 2 === 1 ? 'A' : 'B') + ' · bid ' + (bids[n] != null ? bids[n] : '–') + ' · won ' + (won[n] || 0) + ' · ' + (counts[n] != null ? counts[n] : '?') + ' cards</small>' + (trick[n] ? gpCard(String(trick[n]), ' played') : '<span class="slw-card slot"></span>') + '</div>'; };
     var hand = (st.hand_cards || []).map(String); var legal = t.yourTurn && st.phase === 'playing' ? gpSpLegal(st, hand) : [];
+    if (!t.yourTurn || st.phase !== 'playing' || hand.indexOf(GP.spSel) < 0 || legal.indexOf(GP.spSel) < 0) GP.spSel = '';
+    var selectedCard = GP.spSel;
     var bidUi = (st.phase === 'bidding' && t.yourTurn && !done) ? '<div class="slw-spbid"><span>Your bid:</span>' + [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(function (b) { return '<button data-bid="' + b + '">' + (b === 0 ? 'Nil' : b) + '</button>'; }).join('') + '</div>' : '';
     host.innerHTML = '<div class="slw-sp"><div class="slw-spscore"><span>Team A <b>' + (st.scores && st.scores.A || 0) + '</b> · bags ' + (st.bags && st.bags.A || 0) + '</span><span>Hand ' + (st.hand || 1) + ' · ' + esc(st.phase || '') + '</span><span>Team B <b>' + (st.scores && st.scores.B || 0) + '</b> · bags ' + (st.bags && st.bags.B || 0) + '</span></div>' +
       '<div class="slw-sptable">' + seatBox(rel(2), 'top') + '<div class="slw-sprow">' + seatBox(rel(1), 'left') + '<div class="slw-spmid">' + (st.leadSuit ? 'Lead: ' + (SUIT[st.leadSuit] || ['?'])[0] : (st.phase === 'playing' ? 'Lead the trick' : '')) + '</div>' + seatBox(rel(3), 'right') + '</div>' + seatBox(rel(0), 'bottom') + '</div>' +
-      bidUi + '<div class="slw-sphand">' + hand.map(function (c) { return gpCard(c, legal.indexOf(c) > -1 ? ' ok' : (t.yourTurn && st.phase === 'playing' ? ' dim' : '')); }).join('') + '</div></div>';
+      bidUi + '<div class="slw-sphand">' + hand.map(function (c) { return gpSpHandCard(c, legal.indexOf(c) > -1, c === selectedCard, t.yourTurn && st.phase === 'playing'); }).join('') + '</div>' +
+      (legal.length ? '<div class="slw-sp-confirm"><span>' + (selectedCard ? 'Selected ' + esc(selectedCard) + ' · confirm your play' : 'Tap a legal card, then confirm your play') + '</span><button type="button" class="slw-sp-play" data-sp-confirm' + (selectedCard && !GP.moveBusy ? '' : ' disabled') + '>' + (GP.moveBusy ? 'Sending…' : 'Play selected card') + '</button></div>' : '') + '</div>';
     Array.prototype.forEach.call(host.querySelectorAll('[data-bid]'), function (b) { b.onclick = function () { gpMove({ 'move[action]': 'bid', 'move[bid]': b.getAttribute('data-bid') }); }; });
-    Array.prototype.forEach.call(host.querySelectorAll('.slw-sphand .slw-card.ok'), function (c) { c.onclick = function () { gpMove({ 'move[action]': 'play', 'move[card]': c.getAttribute('data-card') }); }; });
+    Array.prototype.forEach.call(host.querySelectorAll('[data-sp-card]'), function (c) { c.onclick = function () { if (GP.moveBusy) return; GP.spSel = c.getAttribute('data-sp-card') || ''; paintServerSP(t); }; });
+    var playCard = host.querySelector('[data-sp-confirm]'); if (playCard) playCard.onclick = function () { if (!GP.spSel || legal.indexOf(GP.spSel) < 0 || GP.moveBusy) return; var pending = gpMove({ 'move[action]': 'play', 'move[card]': GP.spSel }); paintServerSP(t); pending.then(function () { if (GP.lastT===t && G.tableId===t.id) paintServerSP(t); }); };
     var myTeam = me % 2 === 1 ? 'A' : 'B', winTeam = Number(t.winner) === 1 ? 'A' : (Number(t.winner) === 2 ? 'B' : '');
     if (done) { var stat = el('#slw-tstat'); stat.textContent = winTeam ? (winTeam === myTeam ? 'Your team wins the game! 🏁' : 'Team ' + winTeam + ' takes it.') : 'Game over — a tie.'; stat.className = 'slw-ttt-status' + (winTeam === myTeam ? ' win' : ' lose'); if (winTeam === myTeam) sendArena('🏁', 'won a Spades game in the arena', 'm' + G.tableId + '-end'); }
     else gpStatus(t, st.phase === 'bidding' ? 'Your bid — how many tricks will you take?' : 'Your play — tap a highlighted card', st.phase === 'bidding' ? 'Waiting for bids…' : 'Waiting on ' + esc(seatName(Number(t.turn))) + '…');
   }
   /* ---- wire into the table flow ---- */
+  function boardBJ(t) {
+    var st = t.state || {};
+    var d = st.dealer || { cards: [] };
+    var h = '<div class="gp-dealer">Dealer' + (d.down ? '' : ' &middot; ' + (d.total | 0)) + '</div>';
+    h += '<div class="slw-sphand">';
+    (d.cards || []).forEach(function (c) { h += gpCard(c); });
+    if (d.down) { h += '<span class="slw-card" aria-label="Hidden card">?</span>'; }
+    h += '</div>';
+
+    var order = st.order || [];
+    order.forEach(function (seat) {
+      var pl = (st.players || {})[seat] || (st.players || {})[String(seat)];
+      if (!pl) { return; }
+      var who = (t.players || {})[seat];
+      var isYou = Number(seat) === t.yourSeat;
+      h += '<div class="gp-dealer" style="text-transform:none;letter-spacing:0">'
+         + esc(who ? who.name : 'Seat ' + seat) + (isYou ? ' (you)' : '')
+         + ' &middot; <span style="color:#ffb454">' + (pl.chips | 0) + ' chips</span></div>';
+      (pl.hands || []).forEach(function (hand, i) {
+        var total = 0;
+        h += '<div class="slw-sphand">';
+        (hand.cards || []).forEach(function (c) { h += gpCard(c); });
+        total = bjTotal(hand.cards || []);
+        h += '<div class="gp-slot" style="align-self:center;padding-left:8px">' + total
+           + (hand.result ? ' &middot; ' + esc(hand.result) : '')
+           + (hand.payout ? ' (' + (hand.payout > 0 ? '+' : '') + hand.payout + ')' : '')
+           + '</div></div>';
+      });
+    });
+
+    if (st.phase === 'player' && t.yourTurn) {
+      var me = (st.players || {})[t.yourSeat] || (st.players || {})[String(t.yourSeat)];
+      var hand = me && me.hands[me.active | 0];
+      var two = hand && (hand.cards || []).length === 2;
+      var pair = two && bjPairKey(hand.cards[0]) === bjPairKey(hand.cards[1]);
+      h += '<div class="gp-acts">'
+         + '<button class="slw-gcta" data-bj="hit">Hit</button>'
+         + '<button class="slw-gcta gp-ghost" data-bj="stand">Stand</button>'
+         + (two ? '<button class="slw-gcta gp-ghost" data-bj="double">Double</button>' : '')
+         + (pair && me.hands.length < 2 ? '<button class="slw-gcta gp-ghost" data-bj="split">Split</button>' : '')
+         + '</div>';
+    }
+    if (st.phase === 'settled' && t.yourSeat && !gpDone(t)) {
+      h += '<div class="gp-acts"><button class="slw-gcta" data-bj="again">Deal again</button></div>';
+    }
+    h += '<div class="gp-chiprow">Chips are for scorekeeping only &mdash; they have no cash value.</div>';
+    return h;
+  }
+
+  function bjTotal(cards) {
+    var total = 0, aces = 0;
+    cards.forEach(function (c) {
+      var r = c.slice(0, -1);
+      if (r === 'A') { aces++; total += 11; }
+      else if (r === 'T' || r === 'J' || r === 'Q' || r === 'K') { total += 10; }
+      else { total += parseInt(r, 10); }
+    });
+    while (total > 21 && aces > 0) { total -= 10; aces--; }
+    return total;
+  }
+  function bjPairKey(c) {
+    var r = c.slice(0, -1);
+    return (r === 'J' || r === 'Q' || r === 'K') ? 'T' : r;
+  }
+
+  function paintServerBJ(t) {
+    gpChrome(t,'Blackjack','♠','♦');
+    var host=gpHost('#slw-bj');
+    el('#slw-chipopp').querySelector('.n').textContent='Dealer';
+    el('#slw-tstat').textContent=gpDone(t)?'Game over':(t.state||{}).phase==='settled'?'Round complete':t.yourTurn?'Your turn':'Waiting for dealer';
+    host.innerHTML=boardBJ(t);
+    Array.prototype.forEach.call(host.querySelectorAll('[data-bj]'),function(btn){
+      btn.onclick=function(){
+        if(GP.lastT!==t || gpDone(t) || GP.moveBusy)return;
+        gpMove({'move[action]':btn.getAttribute('data-bj')});
+      };
+    });
+  }
   var gpPaintOrig = paintTable;
   paintTable = function (t) {
     /* a poll that started before Leave/forfeit must not repaint a table we already left */
@@ -3434,17 +3862,18 @@
     if (t.game === 'connect4') { paintServerC4(t); return; }
     if (t.game === 'checkers') { paintServerCK(t); return; }
     if (t.game === 'spades') { paintServerSP(t); return; }
+    if(t.game==='blackjack'){paintServerBJ(t);return;}
     gpPaintOrig(t);
   };
   var gpAdoptOrig = adoptTable;
   adoptTable = function (t) {
     if ((t.status || 'waiting') === 'waiting') { if (!GP.lastT || GP.lastT.id !== t.id) GP.waitStart = Date.now(); }
-    GP.ckSel = -1;
+    GP.ckSel = -1; GP.spSel = '';
     gpAdoptOrig(t);
     if ((t.status || 'waiting') === 'waiting' && t.id) gpAlert(t, t.yourSeat === 1 ? 'open' : 'join');
   };
   var gpLeaveOrig = leaveTable;
-  leaveTable = function () { gpStopWait(); GP.lastT = null; gpLeaveOrig(); };
+  leaveTable = gpLeaveOrig;
   startServerGame = function (key, opts) {
     vFormG('/sml-games/v1/matchmake', { game: key, context: 'video', context_id: gpCtx() }).then(function (res) {
       if (!res.ok) { gErr((res.j && res.j.message) || 'Could not open a table.'); return; }
@@ -3482,12 +3911,28 @@
     try { gpRenderLobbyOrig(j); } catch (e) { gErr('Lobby paint failed: ' + e.message); return; }
     gpDecorateTiles(); gpRenderWide(GP.wide || []);
   };
+  var lobbyPending=false;
   loadLobby = function () {
-    if (SIM || document.hidden || S.tab !== 4 || G.mode !== 'lobby') return;
-    Promise.all([api('/sml-games/v1/lobby?context=video&context_id=' + encodeURIComponent(gpCtx())), api('/sml-games-plus/v1/wide?context_id=' + encodeURIComponent(gpCtx()))]).then(function (rs) {
-      var j = rs[0].j; if (!j || !j.catalogue) return;
-      GP.wide = (rs[1] && rs[1].j && rs[1].j.tables) || []; renderLobbyReal(j);
-    }).catch(function () {});
+    if(SIM || document.hidden || S.tab!==4 || G.mode!=='lobby' || lobbyPending)return;
+    lobbyPending=true;
+    var room=gpCtx(),id=encodeURIComponent(room);
+    function active(){return !document.hidden && G.mode==='lobby' && S.tab===4 && gpCtx()===room;}
+    var local=api('/sml-games/v1/lobby?context=video&context_id='+id).then(function(r){
+      if(!r.ok || !r.j || !r.j.catalogue)throw Error();
+      if(active()){
+        var live=el('#slw-glive');
+        if(live.textContent.indexOf('Lobby delayed')===0)live.textContent='Lobby connected';
+        renderLobbyReal(r.j);
+      }
+    }).catch(function(){if(active())el('#slw-glive').textContent='Lobby delayed. Retrying automatically.';});
+    if(loadLobby.widePending)return local.finally(function(){lobbyPending=false;});
+    loadLobby.widePending=true;
+    var wide=api('/sml-games-plus/v1/wide?context_id='+id).then(function(r){
+      if(!active() || !r.ok || !Array.isArray(r.j && r.j.tables))return;
+      GP.wide=r.j.tables;gpRenderWide(GP.wide);
+    }).catch(function(){});
+    wide.finally(function(){loadLobby.widePending=false;});
+    return local.finally(function(){lobbyPending=false;});
   };
   if (!SIM) setInterval(function () { if (S.tab === 4 && G.mode === 'lobby') loadLobby(); }, 8000);
 
