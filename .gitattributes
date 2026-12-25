@@ -3,3 +3,18 @@ mu-plugins/000-sml-clean-urls.php text eol=lf
 plugins/sml-optimized-home-v2/sml-optimized-home.php -text
 plugins/sml-profile-engine/includes/modules/modules-core.php -text
 plugins/sml-members-v0513-brand-media-broker-bridge/stockmarketloop-members.php -text
+
+# Preserve checksums of reviewed deployed search source files.
+mu-plugins/sml-ai-referral-report.php -text
+mu-plugins/sml-apple-search-site-health.php -text
+mu-plugins/sml-applebot-policy.php -text
+mu-plugins/sml-identity-schema-reconcile.php -text
+mu-plugins/sml-indexing-recovery.php -text
+mu-plugins/sml-letter-discovery-health.php -text
+mu-plugins/sml-letter-discovery-lifecycle.php -text
+mu-plugins/sml-letter-paywall-safety.php -text
+mu-plugins/sml-search-index-sample.php -text
+mu-plugins/sml-search-provider-health.php -text
+mu-plugins/sml-sitemap-sample-health.php -text
+mu-plugins/sml-xhg-seo-fix.php -text
+plugins/sml-bing-research-hubs/sml-bing-research-hubs.php -text
