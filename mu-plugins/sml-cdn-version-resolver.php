@@ -61,12 +61,13 @@
  * 2026-11-29: advance pin 9977fd53 -> e06ceaf9 (restore scheduled watch title and thumbnail hydration).
  * 2026-11-29: advance pin e06ceaf9 -> 39ede232 (keep scheduled thumbnails visible and remove overlapping status copy).
  * 2026-11-29: advance pin 39ede232 -> 86910fa8 (auto-fit watch titles across the full video width).
+ * 2026-12-01: advance pin 86910fa8 -> 7295493f (copy of 86910fa8; js/chirp-live.js keys the Loop-Kick open line through /sml-app/v1/line so phones wake by Push to Talk).
  */
 
 defined( 'ABSPATH' ) || exit;
 
 if ( ! defined( 'SML_CDN_ASSET_REVISION' ) ) {
-	define( 'SML_CDN_ASSET_REVISION', '86910fa89a34d5c1a5a96903056f7ec7a7815a56' );
+	define( 'SML_CDN_ASSET_REVISION', '4563aac6100657b1f50031481924e7113f4f8f69' );
 }
 
 add_filter( 'pre_transient_sml_cdn_ref', function () {
